@@ -16,6 +16,7 @@
       #initial-loader .initial-loader-brand { font: 700 16px/1.2 Manrope, sans-serif; letter-spacing: .2em; }
       #initial-loader .initial-loader-motto { color: #777; font: 500 8px/1.2 "DM Sans", sans-serif; letter-spacing: .29em; }
       #initial-loader .initial-loader-spinner { width: 25px; height: 25px; margin-top: 20px; border: 2px solid #e8e8e6; border-top-color: #171717; border-radius: 50%; animation: initial-loader-spin .8s linear infinite; }
+      #initial-loader .initial-loader-wait { color: #777; font: 500 11px/1.2 "DM Sans", sans-serif; letter-spacing: .08em; }
       #initial-loader.is-leaving { opacity: 0; visibility: hidden; pointer-events: none; }
       @keyframes initial-loader-spin { to { transform: rotate(360deg); } }
       @keyframes initial-loader-failsafe { to { opacity: 0; visibility: hidden; pointer-events: none; } }
@@ -25,7 +26,7 @@
   </head>
   <body>
     <div id="initial-loader" role="status" aria-live="polite">
-      <div class="initial-loader-content"><span class="initial-loader-brand">TWO TWENTY</span><span class="initial-loader-motto">DIALED IN.</span><span class="initial-loader-spinner" aria-hidden="true"></span><span class="visually-hidden">Loading the Two Twenty store</span></div>
+      <div class="initial-loader-content"><span class="initial-loader-brand">TWO TWENTY</span><span class="initial-loader-motto">DIALED IN.</span><span class="initial-loader-spinner" aria-hidden="true"></span><span class="initial-loader-wait">Please wait</span><span class="visually-hidden">Loading the Two Twenty store</span></div>
     </div>
     <div id="announcement" class="announcement">220 — THE GAMBIA, DIALED IN.</div>
     <header class="site-header">
