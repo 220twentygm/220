@@ -1,0 +1,1169 @@
+import { firebaseReady } from "./firebase.ts";
+import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, updateCustomerProfile, watchCustomerProfile } from "./auth.js";
+import { watchCatalog } from "./catalog.js";
+import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
+import { notify } from "./notifications.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, updateOrderStatus, updatePreorderStatus, submitOrder } from "./admin.js";
+import { beginLoading, withLoading } from "./loading.js";
+
+const app = document.querySelector("#app");
+const overlay = document.querySelector("#overlay-root");
+const menu = document.querySelector("#mobile-menu");
+let routeTransitionTimer = null;
+const state = { products: [], adminProducts: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerPreordersReady: false, customerOrdersError: "", customerPreordersError: "", adminLoads: { products: false, categories: false, orders: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
+const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+const activeProducts = () => state.products.filter(item => item.active === true);
+const imageUrl = value => {
+  const image = String(value || "").replace(/^\.?\//, "");
+  return image.startsWith("assets/products/") ? `${import.meta.env.BASE_URL}${image}` : fallbackImage;
+};
+const imageFor = product => imageUrl(product?.images?.find(Boolean));
+const safeLink = value => {
+  const link = String(value || "").trim();
+  return /^(https?:\/\/|#|\/|\.\/|\.\.\/)/i.test(link) ? link : "";
+};
+const productUrl = id => `#product/${encodeURIComponent(id)}`;
+const path = () => location.hash.replace(/^#/, "") || "home";
+const findProduct = id => state.products.find(product => product.id === id) || state.adminProducts.find(product => product.id === id);
+const findVariant = (product, id) => product?.variants?.find(variant => variant.id === id);
+const categoryName = id => state.categories.find(item => item.id === id)?.name || state.adminCategories.find(item => item.id === id)?.name || "";
+const stockTotal = product => (product.variants || []).reduce((total, item) => total + Math.max(0, Number(item.stock) || 0), 0);
+const stockStatus = product => stockTotal(product) === 0 ? "Sold out" : "In stock";
+const preorderRemaining = product => Math.max(0, Number(product?.preorderLimit || 0) - Number(product?.preorderReserved || 0));
+const productById = id => state.products.find(item => item.id === id) || state.adminProducts.find(item => item.id === id);
+const timestampMillis = value => value?.toMillis?.() ?? (value ? Date.parse(value) || 0 : 0);
+const timestampDate = value => value?.toDate?.() ?? new Date(value || Date.now());
+const sortCategories = values => [...values].sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0) || a.name.localeCompare(b.name));
+const statusForDisplay = value => ({
+  received: "Pending",
+  pending: "Pending",
+  confirmed: "Confirmed",
+  preparing: "Processing",
+  processing: "Processing",
+  ready: "Ready for Delivery",
+  "ready for delivery": "Ready for Delivery",
+  completed: "Delivered",
+  delivered: "Delivered",
+  cancelled: "Cancelled"
+}[String(value || "").toLowerCase()] || value || "Pending");
+const showError = error => {
+  console.error(error);
+  notify(error?.message || "Something went wrong. Please try again.", "error");
+};
+
+function revealInitialLoader() {
+  const loader = document.querySelector("#initial-loader");
+  if (!loader || loader.dataset.leaving === "true") return;
+  loader.dataset.leaving = "true";
+  loader.setAttribute("aria-hidden", "true");
+  loader.classList.add("is-leaving");
+  window.setTimeout(() => loader.remove(), 380);
+}
+
+function finishInitialLoading() {
+  const criticalImages = [...document.querySelectorAll("#app img[fetchpriority='high']")];
+  const imageReady = Promise.all(criticalImages.map(image => Promise.resolve().then(() => image.decode?.()).catch(() => undefined)));
+  const timeout = new Promise(resolve => window.setTimeout(resolve, 1200));
+  Promise.race([imageReady, timeout]).then(revealInitialLoader, revealInitialLoader);
+}
+
+function productSkeletonCards(count = 4) {
+  return `<div class="product-grid product-skeleton-grid" aria-hidden="true">${Array.from({ length: count }, () => `<div class="product-skeleton-card"><span class="product-skeleton-image skeleton-shimmer"></span><div class="product-skeleton-info"><span class="product-skeleton-name skeleton-shimmer"></span><span class="product-skeleton-price skeleton-shimmer"></span></div></div>`).join("")}</div>`;
+}
+
+function renderCatalogLoading(route) {
+  const loadedCount = Object.values(state.catalogLoads).filter(Boolean).length;
+  const routePath = route.split("?")[0];
+  const progress = `<div class="catalog-loading-copy"><span class="loader" aria-hidden="true"></span><div><p class="section-kicker">DIALED IN. / ${loadedCount} OF 3</p><h1>Loading the collection</h1><p>Connecting to the live store. This may take a little longer on a slow connection.</p></div></div>`;
+  if (routePath.startsWith("product/") || routePath.startsWith("preorder/")) {
+    app.innerHTML = `<section class="product-detail loading-content" role="status" aria-label="Loading product details" aria-busy="true"><div class="detail-skeleton-gallery skeleton-shimmer"></div><div class="detail-skeleton-copy"><span class="detail-skeleton-line short skeleton-shimmer"></span><span class="detail-skeleton-line medium skeleton-shimmer"></span><span class="detail-skeleton-line short skeleton-shimmer"></span><span class="detail-skeleton-line long skeleton-shimmer"></span><span class="detail-skeleton-line long skeleton-shimmer"></span><span class="detail-skeleton-choice skeleton-shimmer"></span><span class="detail-skeleton-choice skeleton-shimmer"></span></div></section>`;
+    return;
+  }
+  if (routePath === "shop") {
+    app.innerHTML = `<section class="page-shell catalog-loading" role="status" aria-live="polite" aria-busy="true">${progress}<div class="catalog-skeleton-heading"><span class="skeleton-shimmer"></span><span class="skeleton-shimmer"></span></div>${productSkeletonCards(8)}</section>`;
+    return;
+  }
+  app.innerHTML = `<section class="catalog-loading" role="status" aria-live="polite" aria-busy="true">${progress}<div class="catalog-skeleton-hero skeleton-shimmer"></div><div class="catalog-skeleton-heading"><span class="skeleton-shimmer"></span><span class="skeleton-shimmer"></span></div>${productSkeletonCards(4)}</section>`;
+}
+
+function renderCatalogError() {
+  app.innerHTML = `<section class="page-shell"><div class="empty-state" role="alert"><p class="section-kicker">220 / Store connection</p><h2>We can't load the live store.</h2><p>${escapeHtml(state.catalogError || "Check your internet connection and try again.")}</p><button class="button button-outline" data-action="retry-catalog">Try again</button></div></section>`;
+}
+
+function isStorefrontRoute(route) {
+  const routePath = route.split("?")[0];
+  return routePath === "home" || routePath === "shop" || routePath.startsWith("product/") || routePath.startsWith("preorder/");
+}
+
+function renderCatalogGate(route) {
+  if (!firebaseReady || !isStorefrontRoute(route) || state.catalogReady) return false;
+  if (state.catalogError) renderCatalogError();
+  else renderCatalogLoading(route);
+  return true;
+}
+
+function updateCatalogLoad(name, fromCache) {
+  state.catalogLoads[name] = state.catalogLoads[name] || !fromCache;
+  state.catalogReady = Object.values(state.catalogLoads).every(Boolean);
+  if (state.catalogReady) {
+    state.catalogError = "";
+    renderState();
+  } else if (isStorefrontRoute(state.route)) {
+    renderCatalogGate(state.route);
+  }
+}
+
+function renderImage(src, alt, classes = "") {
+  return `<img class="${escapeHtml(`${classes} async-image`.trim())}" src="${escapeHtml(src || fallbackImage)}" alt="${escapeHtml(alt || "Two Twenty product")}" loading="lazy" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">`;
+}
+
+function card(product) {
+  const flag = product.newArrival ? "New arrival" : product.featured ? "Featured" : stockTotal(product) === 0 ? "Sold out" : "";
+  return `<article class="product-card" tabindex="0" role="link" data-product="${escapeHtml(product.id)}">
+    <div class="product-image-wrap">${renderImage(imageFor(product), product.name, "product-image")}${flag ? `<span class="product-tag">${escapeHtml(flag)}</span>` : ""}</div>
+    <div class="product-card-info"><div><div class="product-card-name">${escapeHtml(product.name)}</div><div class="product-subline">${escapeHtml(categoryName(product.categoryId))}</div></div><div class="product-card-price">${money(product.price)}</div></div>
+  </article>`;
+}
+
+function collectionSection(title, kicker, products, linkText = "Shop all") {
+  return `<section class="section"><div class="section-head"><div><p class="section-kicker">${escapeHtml(kicker)}</p><h2>${escapeHtml(title)}</h2></div><a class="text-link" href="#shop">${escapeHtml(linkText)} &nbsp;↗</a></div>
+    ${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : `<div class="empty-state"><h3>New pieces are on the way.</h3><p>There are no products in this collection yet. Check back when the shop is connected and stocked.</p></div>`}
+  </section>`;
+}
+
+function home() {
+  const products = activeProducts();
+  const arrivals = products.filter(item => item.newArrival).slice(0, 4);
+  const featured = products.filter(item => item.featured).slice(0, 4);
+  const categories = sortCategories(state.categories).slice(0, 8);
+  const store = state.settings.store || {};
+  const announcement = store.homepage?.announcement || `${store.storeName || "Two Twenty"} — ${store.slogan || "DIALED IN."}`;
+  document.querySelector("#announcement").textContent = announcement;
+  app.innerHTML = `${!firebaseReady ? `<div class="store-notice"><strong>Store setup needed.</strong> Connect your Firebase web app in <code>firebase-config.ts</code> to load real products, categories, stock and settings. No sample inventory is shown.</div>` : state.catalogError ? `<div class="store-notice"><strong>Catalogue unavailable.</strong> ${escapeHtml(state.catalogError)} Check your Firebase configuration and Firestore access.</div>` : ""}
+    <section class="hero">
+      <img class="hero-image async-image" src="https://images.unsplash.com/photo-1523398002811-999ca8dec234?auto=format&fit=crop&w=2200&q=85" alt="Contemporary streetwear editorial" fetchpriority="high" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">
+      <div class="hero-content"><span class="eyebrow">220 — The Gambia</span><h1>Rooted here.<br>Going everywhere.</h1><p>Contemporary style with a point of view. Discover Two Twenty.</p><a class="button button-light" href="#shop">Shop now <span aria-hidden="true">↗</span></a></div>
+    </section>
+    ${collectionSection("New arrivals", "Just landed", arrivals, "View all")}
+    ${store.homepage?.bannerEnabled ? `<section class="brand-banner"><div><p class="section-kicker">${escapeHtml(store.homepage.bannerEyebrow || store.slogan || "DIALED IN.")}</p><h2>${escapeHtml(store.homepage.bannerTitle || "")}</h2><p>${escapeHtml(store.homepage.bannerBody || "")}</p></div>${safeLink(store.homepage.bannerLink) ? `<a class="button button-outline" href="${escapeHtml(safeLink(store.homepage.bannerLink))}">${escapeHtml(store.homepage.bannerCta || "Explore")}</a>` : ""}</section>` : ""}
+    ${collectionSection("Selected for you", "Two Twenty essentials", featured, "Explore")}
+    <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by category</h2></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
+      ${categories.length ? `<div class="category-grid">${categories.map(item => `<a class="category-tile" href="#shop?category=${encodeURIComponent(item.id)}">${item.image ? renderImage(imageUrl(item.image), item.name) : ""}<span>${escapeHtml(item.name)}</span></a>`).join("")}</div>` : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
+    </section>
+    <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Our number. Our point of view.</h2><p>Two Twenty is rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
+}
+
+function getShopFilters() {
+  const hashQuery = location.hash.includes("?") ? new URLSearchParams(location.hash.split("?")[1]) : new URLSearchParams();
+  return {
+    search: state.filters.search ?? hashQuery.get("q") ?? "",
+    category: state.filters.category ?? hashQuery.get("category") ?? "",
+    size: state.filters.size ?? "",
+    color: state.filters.color ?? "",
+    availability: state.filters.availability ?? "",
+    newArrival: state.filters.newArrival ?? hashQuery.get("filter") === "new",
+    min: state.filters.min ?? "",
+    max: state.filters.max ?? "",
+    sort: state.filters.sort ?? "newest"
+  };
+}
+
+function shop() {
+  const filter = getShopFilters();
+  const products = activeProducts().filter(product => {
+    const text = `${product.name} ${product.description} ${categoryName(product.categoryId)} ${(product.variants || []).map(item => `${item.size} ${item.color}`).join(" ")}`.toLowerCase();
+    return (!filter.search || text.includes(filter.search.toLowerCase()))
+      && (!filter.category || product.categoryId === filter.category)
+      && (!filter.size || (product.variants || []).some(item => item.size.toLowerCase() === filter.size.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
+      && (!filter.color || (product.variants || []).some(item => item.color.toLowerCase() === filter.color.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
+      && (!filter.availability || (filter.availability === "available" && stockTotal(product) > 0) || (filter.availability === "soldout" && stockTotal(product) === 0))
+      && (!filter.newArrival || product.newArrival)
+      && (filter.min === "" || Number(product.price) >= Number(filter.min))
+      && (filter.max === "" || Number(product.price) <= Number(filter.max));
+  });
+  products.sort((a, b) => filter.sort === "low" ? Number(a.price) - Number(b.price) : filter.sort === "high" ? Number(b.price) - Number(a.price) : timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
+  const sizes = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.size).filter(Boolean)))].sort();
+  const colors = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.color).filter(Boolean)))].sort();
+  app.innerHTML = `<section class="page-shell">
+    ${!firebaseReady ? `<div class="store-notice"><strong>Catalogue not connected.</strong> Add your Firebase web app configuration to <code>firebase-config.ts</code> to browse real products.</div>` : state.catalogError ? `<div class="store-notice"><strong>Could not load the catalogue.</strong> ${escapeHtml(state.catalogError)}</div>` : ""}
+    <div class="page-heading"><div><p class="section-kicker">220 / Shop</p><h1>All pieces</h1></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
+    <div class="filter-bar">
+      <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
+      <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${state.categories.map(item => `<option value="${escapeHtml(item.id)}" ${filter.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select>
+      <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
+      <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
+      <select class="select" data-filter="availability" aria-label="Availability"><option value="">Any availability</option><option value="available" ${filter.availability === "available" ? "selected" : ""}>In stock</option><option value="soldout" ${filter.availability === "soldout" ? "selected" : ""}>Sold out</option></select>
+      <select class="select" data-filter="sort" aria-label="Sort products"><option value="newest" ${filter.sort === "newest" ? "selected" : ""}>Newest</option><option value="low" ${filter.sort === "low" ? "selected" : ""}>Price: low to high</option><option value="high" ${filter.sort === "high" ? "selected" : ""}>Price: high to low</option></select>
+      <input class="field" data-filter="min" type="number" min="0" placeholder="Min GMD" value="${escapeHtml(filter.min)}" aria-label="Minimum price">
+      <input class="field" data-filter="max" type="number" min="0" placeholder="Max GMD" value="${escapeHtml(filter.max)}" aria-label="Maximum price">
+      <label class="filter-checkbox"><input type="checkbox" data-filter="newArrival" ${filter.newArrival ? "checked" : ""}> New arrivals</label>
+    </div>
+    <div class="results-line">Search suggestions: product name, collection, colour or size.</div>
+    ${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : `<div class="empty-state"><h2>No pieces found.</h2><p>Try another search or clear some filters.</p><button class="button button-outline" data-action="clear-filters">Clear filters</button></div>`}
+    </section>`;
+}
+
+function productPage(id) {
+  const product = findProduct(id);
+  if (!product || (!state.auth.isAdmin && product.active !== true) || product.active === false) {
+    app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Piece not found.</h2><p>This product may have been removed or hidden.</p><a href="#shop" class="button button-outline">Return to shop</a></div></section>`;
+    return;
+  }
+  const variants = product.variants || [];
+  const sizes = [...new Set(variants.map(item => item.size))];
+  const colors = [...new Set(variants.map(item => item.color))];
+  const initial = variants.find(item => item.stock > 0) || variants[0];
+  const isSameProduct = state.currentProductId === id;
+  if (!isSameProduct) state.selectedQuantity = 1;
+  const selected = isSameProduct && state.selectedVariant && findVariant(product, state.selectedVariant) ? findVariant(product, state.selectedVariant) : initial;
+  if (!isSameProduct) {
+    state.selectedSize = selected?.size || "";
+    state.selectedColor = selected?.color || "";
+  }
+  const chosen = variants.find(item => item.size === state.selectedSize && item.color === state.selectedColor);
+  const images = product.images?.length ? product.images : [fallbackImage];
+  const available = chosen && chosen.stock > 0;
+  const preorder = !available && chosen && product.preorderEnabled === true && preorderRemaining(product) > 0;
+  const maxQuantity = available ? Number(chosen.stock) : preorder ? preorderRemaining(product) : 1;
+  state.selectedQuantity = Math.max(1, Math.min(Number(state.selectedQuantity || 1), maxQuantity));
+  const image = state.selectedImage && images.includes(state.selectedImage) ? state.selectedImage : images[0];
+  app.innerHTML = `<div class="product-detail">
+    <div><div class="gallery-main">${renderImage(imageUrl(image), product.name)}</div><div class="gallery-thumbs">${images.map((src, index) => `<img class="gallery-thumb async-image ${image === src ? "active" : ""}" data-image="${escapeHtml(src)}" src="${escapeHtml(imageUrl(src))}" alt="${escapeHtml(product.name)} image ${index + 1}" loading="lazy" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">`).join("")}</div></div>
+    <section class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}${product.condition ? ` · ${escapeHtml(product.condition)}` : ""}</p><h1>${escapeHtml(product.name)}</h1><div class="detail-price">${money(product.price)}</div>
+    <p class="detail-description">${escapeHtml(product.description || "")}</p>${product.details ? `<p class="detail-description">${escapeHtml(product.details)}</p>` : ""}
+    <label class="choice-label">Size</label><div class="choice-row">${sizes.map(size => `<button class="choice-button ${state.selectedSize === size ? "selected" : ""}" data-size="${escapeHtml(size)}">${escapeHtml(size)}</button>`).join("")}</div>
+    <label class="choice-label">Colour</label><div class="choice-row">${colors.map(color => `<button class="choice-button ${state.selectedColor === color ? "selected" : ""}" data-color="${escapeHtml(color)}">${escapeHtml(color)}</button>`).join("")}</div>
+    <div class="stock-note">${chosen ? available ? `${chosen.stock} available` : preorder ? "Unavailable now · Pre-order available" : "Sold out in this size and colour" : "This size and colour combination is not offered."}</div>
+    <label class="choice-label" for="product-quantity">Quantity</label><div class="quantity-control"><button data-quantity="-1" aria-label="Decrease quantity">−</button><span id="product-quantity">${state.selectedQuantity || 1}</span><button data-quantity="1" aria-label="Increase quantity" ${!available && !preorder ? "disabled" : ""}>+</button></div>
+    <div class="detail-actions">${available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy now</button>` : preorder ? `<button class="button" data-action="preorder">Pre-order</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
+    ${preorder && product.expectedArrival ? `<p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival)}</p>` : ""}
+    <p class="stock-note">SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
+    </section></div>`;
+  state.currentProductId = id;
+  state.selectedVariant = chosen?.id || "";
+  state.selectedImage = image;
+}
+
+function preorderPage(id) {
+  const product = findProduct(id);
+  if (!product) {
+    app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Pre-order unavailable.</h2><p>This product could not be loaded from the live catalogue.</p><a class="button button-outline" href="#shop">Return to shop</a></div></section>`;
+    return;
+  }
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const variant = product.variants?.find(item => item.id === params.get("variant")) || productChoiceVariant();
+  const quantity = Number(params.get("quantity") || state.selectedQuantity || 1);
+  if (!variant || product.preorderEnabled !== true || preorderRemaining(product) < quantity) {
+    app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Pre-order unavailable.</h2><p>This product or size and colour selection is no longer accepting pre-orders.</p><a class="button button-outline" href="${productUrl(product.id)}">Return to product</a></div></section>`;
+    return;
+  }
+  state.currentProductId = product.id;
+  state.selectedVariant = variant.id;
+  state.selectedSize = variant.size;
+  state.selectedColor = variant.color;
+  state.selectedQuantity = quantity;
+  app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">220 / Order ahead</p><h1>Pre-order request</h1></div><span class="status-pill">Pre-order · not in stock</span></div>
+    <div class="product-detail" style="padding-left:0;padding-right:0"><div class="gallery-main">${renderImage(imageFor(product), product.name)}</div><div class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}</p><h2>${escapeHtml(product.name)}</h2><div class="detail-price">${money(product.price)}</div><p class="detail-description">This is a pre-order request and is separate from available physical stock. Submitting does not collect or confirm payment.</p><p class="stock-note">Size: ${escapeHtml(variant.size)} · Colour: ${escapeHtml(variant.color)} · Quantity: ${quantity}</p><p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival || "Not provided")}</p><button class="button" data-action="confirm-preorder">Add pre-order to bag</button></div></div></section>`;
+}
+
+function productChoiceVariant() {
+  const product = findProduct(state.currentProductId);
+  return product?.variants?.find(item => item.size === state.selectedSize && item.color === state.selectedColor);
+}
+
+function cartDrawer() {
+  const items = getItems();
+  const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
+  const hasPreorders = items.some(item => item.preorder);
+  const configuredDeliveryFee = state.settings.store?.deliverySettings?.deliveryFee;
+  const deliveryFee = !hasPreorders && configuredDeliveryFee != null ? Number(configuredDeliveryFee) : null;
+  const total = deliveryFee === null ? null : subtotal + deliveryFee;
+  overlay.innerHTML = `<div class="drawer-backdrop" data-action="close-overlay"><aside class="drawer" role="dialog" aria-modal="true" aria-label="Shopping bag" data-stop>
+    <div class="drawer-header"><h2>Your bag <span class="cart-count-inline">(${getCount()})</span></h2><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
+    ${items.length ? items.map(item => { const currentProduct = productById(item.productId); const currentPrice = Number(currentProduct?.price ?? item.price); const variants = currentProduct?.variants || []; return `<div class="cart-row" data-cart-key="${escapeHtml(cartItemKey(item))}">${renderImage(currentProduct ? imageFor(currentProduct) : item.image, item.name)}<div><h3>${escapeHtml(item.name)}</h3><div class="cart-meta">${item.preorder ? "Pre-order · " : ""}${money(currentPrice)} each</div><div style="display:flex;gap:5px;margin:8px 0"><select class="select cart-variant-select" data-cart-variant="${escapeHtml(cartItemKey(item))}" aria-label="Size and colour">${variants.map(variant => `<option value="${escapeHtml(variant.id)}" ${variant.id === item.variantId ? "selected" : ""}>${escapeHtml(variant.size)} · ${escapeHtml(variant.color)}${!item.preorder && !variant.stock ? " · Sold out" : ""}</option>`).join("")}</select></div><div class="quantity-control"><button data-cart-qty="-1" aria-label="Decrease">−</button><span>${item.quantity}</span><button data-cart-qty="1" aria-label="Increase">+</button></div><br><button class="remove-link" data-action="remove-cart">Remove</button></div><strong>${money(currentPrice * item.quantity)}</strong></div>`; }).join("") : `<div class="empty-state" style="margin-top:24px"><h3>Your bag is taking a breather.</h3><p>Explore the collection and add something you love.</p><button class="button button-outline" data-action="continue-shopping">Continue shopping</button></div>`}
+    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>Subtotal</span><strong>${money(subtotal)}</strong></div>${deliveryFee !== null ? `<div class="cart-total"><span>Configured delivery fee</span><strong>${money(deliveryFee)}</strong></div>` : ""}<div class="cart-total"><span>Total</span><strong>${total === null ? "To be confirmed" : money(total)}</strong></div><p class="cart-disclaimer">Delivery and payment details are confirmed at checkout. No payment is collected on this website.</p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
+}
+
+function authModal(mode = "signin") {
+  if (!firebaseReady) {
+    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Account</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Customer accounts require Firebase Authentication. Add your Firebase configuration in <code>firebase-config.ts</code>, then enable Email/Password sign-in in Firebase Console.</p></section></div>`;
+    return;
+  }
+  if (state.auth.user && mode !== "reset") { accountPage(); return; }
+  const isRegister = mode === "register";
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">Two Twenty account</p><h2 id="account-title">${mode === "reset" ? "Reset password" : isRegister ? "Create your account" : "Welcome back"}</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
+    <form id="auth-form"><div class="form-grid">${isRegister ? `<label class="form-field full">Full name<input class="field" name="name" autocomplete="name" required></label><label class="form-field full">Phone (optional)<input class="field" name="phone" type="tel" autocomplete="tel"></label>` : ""}
+      <label class="form-field full">Email address<input class="field" name="email" type="email" autocomplete="email" required></label>
+      ${mode !== "reset" ? `<label class="form-field full">Password<input class="field" name="password" type="password" minlength="6" autocomplete="${isRegister ? "new-password" : "current-password"}" required></label>` : ""}
+    </div><div class="form-actions"><button class="button" type="submit">${mode === "reset" ? "Send reset link" : isRegister ? "Create account" : "Sign in"}</button></div></form>
+    ${mode === "signin" ? `<p class="modal-footnote"><button class="remove-link" data-action="forgot-password">Forgot password?</button><br>New here? <button class="remove-link" data-action="switch-register">Create an account</button></p>` : mode === "register" ? `<p class="modal-footnote">Already have an account? <button class="remove-link" data-action="switch-signin">Sign in</button></p>` : `<p class="modal-footnote">Remembered it? <button class="remove-link" data-action="switch-signin">Back to sign in</button></p>`}
+    </section></div>`;
+}
+
+function accountPage() {
+  const user = state.auth.user;
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
+    <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
+    <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
+    ${state.auth.isAdmin ? `<p><a href="#admin" class="text-link" data-action="close-overlay">Open admin dashboard ↗</a></p>` : ""}
+    <div id="account-orders"></div></section></div>`;
+  renderCustomerProfile();
+  state.orderUnsubscribe?.();
+  state.preorderUnsubscribe?.();
+  state.customerOrders = [];
+  state.customerPreorders = [];
+  state.customerOrdersReady = false;
+  state.customerPreordersReady = false;
+  state.customerOrdersError = "";
+  state.customerPreordersError = "";
+  renderCustomerOrders();
+  if (firebaseReady) state.orderUnsubscribe = watchCustomerOrders(user.uid, orders => {
+    const root = document.querySelector("#account-orders");
+    state.customerOrders = orders;
+    state.customerOrdersReady = true;
+    state.customerOrdersError = "";
+    if (root) renderCustomerOrders();
+  }, error => {
+    state.customerOrdersReady = true;
+    state.customerOrdersError = error.message;
+    showError(error);
+    renderCustomerOrders();
+  });
+  if (firebaseReady) state.preorderUnsubscribe = watchCustomerPreorders(user.uid, preorders => {
+    state.customerPreorders = preorders;
+    state.customerPreordersReady = true;
+    state.customerPreordersError = "";
+    renderCustomerOrders();
+  }, error => {
+    state.customerPreordersReady = true;
+    state.customerPreordersError = error.message;
+    showError(error);
+    renderCustomerOrders();
+  });
+}
+
+function renderCustomerProfile() {
+  const root = document.querySelector("#profile-fields");
+  if (!root) return;
+  const submit = document.querySelector("#profile-form button[type='submit']");
+  if (!state.customerProfileReady) {
+    root.innerHTML = `<div class="profile-loading" role="status" aria-label="Loading profile" aria-busy="true"><span class="skeleton-admin-field skeleton-shimmer"></span><span class="skeleton-admin-field skeleton-shimmer"></span></div>`;
+    if (submit) submit.disabled = true;
+    return;
+  }
+  if (state.customerProfileError) {
+    root.innerHTML = `<div class="store-notice" role="alert">${escapeHtml(state.customerProfileError)} <button class="remove-link" type="button" data-action="retry-profile">Try again</button></div>`;
+    if (submit) submit.disabled = true;
+    return;
+  }
+  const user = state.auth.user;
+  root.innerHTML = `<div class="form-grid"><label class="form-field">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || user.displayName || "")}"></label><label class="form-field">Phone<input class="field" name="phone" type="tel" value="${escapeHtml(state.customerProfile?.phone || "")}"></label></div>`;
+  if (submit) submit.disabled = false;
+}
+
+function startCustomerProfileWatch(uid) {
+  state.stopCustomerProfile?.();
+  state.stopCustomerProfile = null;
+  state.customerProfileReady = false;
+  state.customerProfileError = "";
+  renderCustomerProfile();
+  state.stopCustomerProfile = watchCustomerProfile(uid, profile => {
+    state.customerProfile = profile;
+    state.customerProfileReady = true;
+    state.customerProfileError = "";
+    renderCustomerProfile();
+  }, error => {
+    state.stopCustomerProfile = null;
+    state.customerProfileReady = true;
+    state.customerProfileError = error.message;
+    showError(error);
+    renderCustomerProfile();
+  });
+}
+
+function renderCustomerOrders() {
+  const root = document.querySelector("#account-orders");
+  if (!root) return;
+  if (!state.customerOrdersReady || !state.customerPreordersReady) {
+    root.innerHTML = `<section class="orders-loading" role="status" aria-label="Loading order history" aria-busy="true"><p class="section-kicker">Order history</p><span class="order-skeleton-row skeleton-shimmer"></span><span class="order-skeleton-row skeleton-shimmer"></span></section>`;
+    return;
+  }
+  const errors = [state.customerOrdersError, state.customerPreordersError].filter(Boolean);
+  if (errors.length) {
+    root.innerHTML = `<div class="store-notice" role="alert">Order history could not be loaded: ${escapeHtml(errors[0])} <button class="remove-link" data-action="retry-account-data">Try again</button></div>`;
+    return;
+  }
+  const orders = state.customerOrders || [];
+  const preorders = state.customerPreorders || [];
+  root.innerHTML = orders.length || preorders.length
+    ? `<h3 style="font-size:13px;font-weight:500;margin:24px 0 6px">Order updates</h3>${orders.sort((a,b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)).map(orderCard).join("")}${preorders.map(item => `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(item.requestNumber || item.id)} · Pre-order</strong><span class="status-pill">${escapeHtml(statusForDisplay(item.status))}</span></div><p>${escapeHtml(item.productName)} · ${escapeHtml(item.size)} / ${escapeHtml(item.color)} × ${item.quantity}<br>${money(item.total)}${item.expectedArrival ? `<br>Expected arrival: ${escapeHtml(item.expectedArrival)}` : ""}</p></article>`).join("")}`
+    : `<p class="modal-footnote">Your orders will appear here.</p>`;
+}
+
+function orderCard(order) {
+  const items = order.products || order.items || [];
+  const products = items.map(item => `${escapeHtml(item.productName || item.name)} (${escapeHtml(item.selectedSize || item.size)} / ${escapeHtml(item.selectedColor || item.color)}) × ${item.quantity}`).join("<br>");
+  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>${products}</p></article>`;
+}
+
+function checkoutModal() {
+  const items = getItems();
+  const preorders = items.some(item => item.preorder);
+  const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
+  if (!state.auth.user) {
+    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Sign in to continue</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Orders are linked to your customer account so you can follow their status.</p><button class="button" data-action="open-signin">Sign in / create account</button></section></div>`;
+    return;
+  }
+  const settings = state.settings.store || {};
+  const configuredDeliveryFee = settings.deliverySettings?.deliveryFee;
+  const deliveryFee = !preorders && configuredDeliveryFee != null ? Number(configuredDeliveryFee) : null;
+  const total = deliveryFee === null ? null : subtotal + deliveryFee;
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">${preorders ? "Pre-order request" : "Order request"}</p><h2 id="checkout-title">Delivery details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <div class="store-notice">Submitting this form records an order request only. It does not collect payment or confirm payment success.</div>
+    ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm arrangements separately.</p>` : settings.availablePaymentMethods?.length ? `<p class="modal-footnote">Configured payment methods: ${settings.availablePaymentMethods.map(escapeHtml).join(", ")}</p>` : `<div class="store-notice">Checkout is unavailable until an administrator configures a payment method in Store Settings.</div>`}
+    ${settings.deliverySettings?.instructions ? `<p class="modal-footnote">${escapeHtml(settings.deliverySettings.instructions)}</p>` : ""}
+    <form id="checkout-form"><div class="form-grid">
+      <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
+      <label class="form-field">Contact email<input class="field" type="email" name="email" required value="${escapeHtml(state.auth.user.email || "")}"></label>
+      <label class="form-field">Phone<input class="field" name="phone" type="tel" required value="${escapeHtml(state.customerProfile?.phone || "")}"></label>
+      <label class="form-field full">Delivery address / collection details<textarea class="textarea" name="address" required></textarea></label>
+      <label class="form-field full">Order note (optional)<textarea class="textarea" name="note"></textarea></label>
+      ${!preorders ? `<label class="form-field full">Payment method<select class="select" name="paymentMethod" required ${settings.availablePaymentMethods?.length ? "" : "disabled"}><option value="">Choose a configured method</option>${(settings.availablePaymentMethods || []).map(value => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("")}</select></label>` : ""}
+    </div>${deliveryFee !== null ? `<div class="cart-total"><span>Configured delivery fee</span><strong>${money(deliveryFee)}</strong></div>` : ""}<div class="cart-total"><span>${preorders ? "Pre-order subtotal" : "Order total"}</span><strong>${total === null ? "To be confirmed" : money(total)}</strong></div><p class="cart-disclaimer">${preorders ? "Delivery arrangements for pre-orders will be confirmed by the store." : deliveryFee === null ? "The order will remain Pending until an administrator reviews it and configures the delivery fee. Product prices and totals are server-calculated and must be verified before confirmation." : "The order will be Pending for administrator review. Product prices and totals are verified server-side."} No payment is collected here.</p><div class="form-actions"><button class="button" type="submit" ${!preorders && !settings.availablePaymentMethods?.length ? "disabled" : ""}>Submit ${preorders ? "pre-order request" : "order request"}</button></div></form>
+  </section></div>`;
+}
+
+function adminShell() {
+  const tabs = ["overview", "products", "inventory", "categories", "orders", "preorders", "settings"];
+  app.innerHTML = `<section class="admin-page"><div class="admin-header"><div><p class="section-kicker">Two Twenty / Control room</p><h1>Admin dashboard</h1></div><a href="#home" class="text-link">View storefront ↗</a></div>
+    <div class="admin-config-notice">${firebaseReady ? `Signed in as ${escapeHtml(state.auth.user?.email)}. Admin data permissions are enforced by Firestore rules.` : `Firebase is not connected. Create an administrator document for your Firebase Authentication UID in <code>admins/{UID}</code> with <code>role: "admin"</code>.`}</div>
+    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab[0].toUpperCase()}${tab.slice(1)}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
+  renderAdminTab();
+}
+
+function adminTableProducts(products) {
+  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Total stock</th><th>Status</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${products.map(product => `<tr><td><div class="table-product">${renderImage(imageFor(product), product.name)}<span>${escapeHtml(product.name)}<br><small>${escapeHtml(categoryName(product.categoryId))}</small></span></div></td><td>${money(product.price)}</td><td>${stockTotal(product)}</td><td>${product.active === false ? "Inactive" : stockStatus(product)}</td><td>${product.featured ? "Featured " : ""}${product.newArrival ? "New" : ""}${product.preorderEnabled ? " · Pre-order" : ""}</td><td><div class="table-actions"><button class="table-action" data-edit-product="${escapeHtml(product.id)}">Edit</button><button class="table-action" data-hide-product="${escapeHtml(product.id)}">${product.active === false ? "Restore" : "Deactivate"}</button><button class="table-action" data-delete-product="${escapeHtml(product.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function renderAdminLoading(tab) {
+  const labels = {
+    overview: "dashboard data",
+    products: "products",
+    inventory: "inventory",
+    categories: "categories",
+    orders: "orders",
+    preorders: "pre-order requests",
+    settings: "store settings"
+  };
+  const rows = Array.from({ length: 5 }, () => `<div class="skeleton-admin-row">${Array.from({ length: 6 }, () => `<span class="skeleton-admin-cell skeleton-shimmer"></span>`).join("")}</div>`).join("");
+  const content = tab === "overview"
+    ? `<div class="skeleton-admin-stats">${Array.from({ length: 8 }, () => `<div class="skeleton-admin-stat skeleton-shimmer"></div>`).join("")}</div>${productSkeletonCards(4)}`
+    : tab === "settings"
+      ? `<div class="skeleton-admin-form">${Array.from({ length: 8 }, () => `<span class="skeleton-admin-field skeleton-shimmer"></span>`).join("")}</div>`
+      : `<div class="skeleton-admin-table">${rows}</div>`;
+  return `<section class="admin-loading-state" role="status" aria-label="Loading ${labels[tab]}" aria-busy="true"><div class="admin-toolbar"><h2>Loading ${labels[tab]}</h2><span class="loader" aria-hidden="true"></span></div>${content}</section>`;
+}
+
+function renderAdminTab() {
+  const root = document.querySelector("#admin-content");
+  if (!root) return;
+  if (!state.auth.isAdmin) {
+    root.innerHTML = `<div class="empty-state"><h2>Administrator access required.</h2><p>This account does not have verified administrator permissions. Ask a project owner to authorize its UID in Firestore.</p></div>`;
+    return;
+  }
+  const dependencies = {
+    overview: ["products", "orders"],
+    products: ["products"],
+    inventory: ["products"],
+    categories: ["categories"],
+    orders: ["orders"],
+    preorders: ["preorders"],
+    settings: ["settings"]
+  }[state.adminTab] || [];
+  if (dependencies.some(name => !state.adminLoads[name])) {
+    root.innerHTML = renderAdminLoading(state.adminTab);
+    return;
+  }
+  const failed = dependencies.map(name => state.adminErrors[name]).filter(Boolean);
+  if (failed.length) {
+    root.innerHTML = `<div class="empty-state" role="alert"><h2>We couldn't load ${escapeHtml(state.adminTab)}.</h2><p>${escapeHtml(failed[0])}</p><button class="button button-outline" data-action="retry-admin">Try again</button></div>`;
+    return;
+  }
+  const products = state.adminProducts;
+  const orders = state.orders;
+  const stock = products.reduce((sum, item) => sum + stockTotal(item), 0);
+  if (state.adminTab === "overview") {
+    const low = products.filter(item => stockTotal(item) > 0 && stockTotal(item) <= 5).length;
+    const sold = products.filter(item => stockTotal(item) === 0).length;
+    const completed = orders.filter(item => item.status === "Delivered");
+    const sales = completed.reduce((sum, item) => sum + Number(item.total || 0), 0);
+    root.innerHTML = `<div class="stats-grid">${[["Products", products.length], ["Available stock", stock], ["Sold out", sold], ["Low stock", low], ["Orders", orders.length], ["Pending orders", orders.filter(item => statusForDisplay(item.status) === "Pending").length], ["Delivered", completed.length], ["Recorded sales", money(sales)]].map(([label,value]) => `<div class="stat-card"><span class="stat-label">${label}</span><strong class="stat-value">${value}</strong></div>`).join("")}</div><div class="admin-toolbar"><h2>Recently added products</h2><button class="button button-small" data-action="new-product">Add product</button></div>${adminTableProducts(products.slice(0,6))}`;
+    return;
+  }
+  if (state.adminTab === "products") {
+    root.innerHTML = `<div class="admin-toolbar"><h2>Product catalogue</h2><button class="button button-small" data-action="new-product">Add product</button></div>${products.length ? adminTableProducts(products) : `<div class="empty-state"><h3>No products yet.</h3><p>Create your first real product listing here.</p><button class="button" data-action="new-product">Add product</button></div>`}`;
+    return;
+  }
+  if (state.adminTab === "inventory") {
+    root.innerHTML = `<div class="admin-toolbar"><h2>Inventory by size and colour</h2></div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Size</th><th>Colour</th><th>Stock</th><th>Stock status</th><th></th></tr></thead><tbody>${products.flatMap(product => (product.variants || []).map(variant => `<tr><td>${escapeHtml(product.name)}</td><td>${money(product.price)}</td><td>${escapeHtml(variant.size)}</td><td>${escapeHtml(variant.color)}</td><td><input class="field stock-input" type="number" min="0" value="${Number(variant.stock) || 0}" data-stock-product="${escapeHtml(product.id)}" data-stock-variant="${escapeHtml(variant.id)}" style="max-width:85px;min-height:34px"></td><td>${variant.stock > 0 ? variant.stock <= 5 ? "Low stock" : "Available" : "Sold out"}</td><td><button class="table-action" data-save-stock="${escapeHtml(product.id)}" data-variant="${escapeHtml(variant.id)}">Save</button></td></tr>`)).join("")}</tbody></table></div><p class="modal-footnote">Stock updates are written to Firestore and immediately propagated through the live catalogue listener.</p>`;
+    return;
+  }
+  if (state.adminTab === "categories") {
+    root.innerHTML = `<div class="admin-toolbar"><h2>Store categories</h2><button class="button button-small" data-action="new-category">Add category</button></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Description</th><th>Display order</th><th>Status</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.active === false ? "Inactive" : "Active"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
+    return;
+  }
+  if (state.adminTab === "orders") {
+    root.innerHTML = `<div class="admin-toolbar"><h2>Customer orders</h2></div>${orders.length ? `<div class="admin-config-notice">Order prices are server-calculated snapshots. Review product lines and customer details before confirming. Orders with no saved delivery fee cannot be confirmed until a fee is configured in Store Settings.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Delivery address</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${orders.sort((a,b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)).map(order => `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}</td><td>${escapeHtml(order.customerName || order.customer?.name || "")}<br>${escapeHtml(order.customerEmail || order.customer?.email || "")}<br>${escapeHtml(order.customerPhone || order.customer?.phone || "")}</td><td>${escapeHtml(order.deliveryAddress || order.customer?.address || "")}</td><td>${(order.products || order.items || []).map(item => `${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}`).join("<br>")}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Orders placed by customers will appear here.</p></div>`}`;
+    return;
+  }
+  if (state.adminTab === "preorders") {
+    root.innerHTML = `<div class="admin-toolbar"><h2>Pre-order requests</h2></div>${state.preorders.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Request</th><th>Customer</th><th>Product / variant</th><th>Qty</th><th>Total</th><th>Arrival</th><th>Status</th></tr></thead><tbody>${state.preorders.map(order => `<tr><td>${escapeHtml(order.requestNumber || order.id)}</td><td>${escapeHtml(order.customer?.name || "")}<br>${escapeHtml(order.customer?.email || "")}</td><td>${escapeHtml(order.productName)} · ${escapeHtml(order.size)} / ${escapeHtml(order.color)}</td><td>${order.quantity}</td><td>${money(order.total)}</td><td>${escapeHtml(order.expectedArrival || "Not set")}</td><td><select class="select preorder-status" data-preorder-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Pre-order requests will appear here.</p></div>`}`;
+    return;
+  }
+  if (state.adminTab === "settings") {
+    const settings = state.settings.store || {};
+    const homepage = settings.homepage || {};
+    const delivery = settings.deliverySettings || {};
+    root.innerHTML = `<div class="admin-toolbar"><h2>Store settings</h2></div><form id="settings-form" class="form-grid"><label class="form-field">Store name<input class="field" name="storeName" required value="${escapeHtml(settings.storeName || "Two Twenty")}"></label><label class="form-field">Slogan<input class="field" name="slogan" required value="${escapeHtml(settings.slogan || "DIALED IN.")}"></label><label class="form-field">Currency<input class="field" name="currency" required value="${escapeHtml(settings.currency || "GMD")}"></label><label class="form-field">Country<input class="field" name="country" required value="${escapeHtml(settings.country || "The Gambia")}"></label><label class="form-field full">WhatsApp contact number (optional)<input class="field" name="whatsappNumber" type="tel" value="${escapeHtml(settings.whatsappNumber || "")}"></label><label class="form-field full">Announcement bar text<input class="field" name="announcement" value="${escapeHtml(homepage.announcement || "")}" placeholder="220 — THE GAMBIA, DIALED IN."></label><label class="form-field full">Available payment methods (comma separated; only methods actually offered by your store)<input class="field" name="paymentMethods" value="${escapeHtml((settings.availablePaymentMethods || []).join(", "))}"></label><label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label><label class="form-field">Delivery fee (leave empty if not configured)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label><label class="form-field full"><span>Promotional banner</span><span><input type="checkbox" name="bannerEnabled" ${homepage.bannerEnabled ? "checked" : ""}> Show on storefront</span></label><label class="form-field">Banner eyebrow<input class="field" name="bannerEyebrow" value="${escapeHtml(homepage.bannerEyebrow || "")}"></label><label class="form-field">Banner title<input class="field" name="bannerTitle" value="${escapeHtml(homepage.bannerTitle || "")}"></label><label class="form-field full">Banner text<textarea class="textarea" name="bannerBody">${escapeHtml(homepage.bannerBody || "")}</textarea></label><label class="form-field">Banner link (optional)<input class="field" name="bannerLink" value="${escapeHtml(homepage.bannerLink || "")}"></label><label class="form-field">Button label<input class="field" name="bannerCta" value="${escapeHtml(homepage.bannerCta || "")}"></label><div class="form-field full"><button class="button" type="submit">Save settings</button></div></form>`;
+  }
+}
+
+function openProductForm(product = null) {
+  state.imageObjectUrls.forEach(URL.revokeObjectURL);
+  state.imageObjectUrls = [];
+  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], condition: "", details: "", featured: false, newArrival: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <form id="product-form" data-product-id="${escapeHtml(p.id || "")}"><div class="form-grid">
+      <label class="form-field">Product name<input class="field" name="name" required value="${escapeHtml(p.name)}"></label><label class="form-field">Price (GMD)<input class="field" name="price" type="number" min="0" step="0.01" required value="${escapeHtml(p.price)}"></label>
+      <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${state.adminCategories.map(item => `<option value="${escapeHtml(item.id)}" ${p.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label><label class="form-field">Condition (optional)<input class="field" name="condition" value="${escapeHtml(p.condition || "")}"></label>
+      <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
+      <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
+      <div class="form-field full"><span>Product images — enter paths to images committed to the website repository (e.g. assets/products/black-tshirt.jpg)</span><div id="product-images">${(p.images || []).map(image => `<div class="image-path-row" style="display:flex;gap:6px;margin:6px 0"><input class="field image-path" value="${escapeHtml(image)}" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button></div>`).join("")}</div><div class="form-actions"><button class="button button-outline button-small" type="button" data-action="add-image-path">Add image path</button></div><div class="file-preview" id="image-previews"></div></div>
+      <div class="form-field full"><span>Size / colour stock variants</span><div id="variant-list">${variantsHtml}</div><button class="button button-outline button-small" type="button" data-action="add-variant">Add size and colour</button></div>
+      <label class="form-field"><span><input type="checkbox" name="featured" ${p.featured ? "checked" : ""}> Featured product</span></label><label class="form-field"><span><input type="checkbox" name="newArrival" ${p.newArrival ? "checked" : ""}> New arrival</span></label><label class="form-field"><span><input type="checkbox" name="active" ${p.active === false ? "" : "checked"}> Active and visible in storefront</span></label><label class="form-field"><span><input type="checkbox" name="preorderEnabled" ${p.preorderEnabled ? "checked" : ""}> Enable pre-orders</span></label>
+      <label class="form-field">Pre-order quantity limit<input class="field" name="preorderLimit" type="number" min="0" value="${Number(p.preorderLimit) || 0}"></label><label class="form-field">Expected arrival date<input class="field" name="expectedArrival" type="date" value="${escapeHtml(p.expectedArrival || "")}"></label>
+    </div><div class="form-actions"><button class="button" type="submit">${product ? "Save changes" : "Create product"}</button><button class="button button-outline" type="button" data-action="close-overlay">Cancel</button></div></form>
+  </section></div>`;
+  (p.images || []).forEach(image => addImagePreview(imageUrl(image)));
+}
+
+function addImagePreview(src, objectUrl = false) {
+  const root = document.querySelector("#image-previews");
+  if (!root || !src) return;
+  const img = document.createElement("img");
+  img.className = "async-image";
+  img.src = objectUrl ? src : imageUrl(src);
+  img.alt = "Product image preview";
+  img.onload = () => img.classList.add("image-loaded");
+  img.onerror = () => {
+    img.classList.add("image-loaded");
+    img.title = "Image could not be loaded. Check the path before saving.";
+    img.style.opacity = ".35";
+    if (!img.nextElementSibling?.classList.contains("preview-error")) {
+      const error = document.createElement("span");
+      error.className = "preview-error";
+      error.textContent = "Image unavailable";
+      img.after(error);
+    }
+  };
+  root.append(img);
+  if (objectUrl) state.imageObjectUrls.push(src);
+}
+
+function imageReferenceLoads(src) {
+  return new Promise(resolve => {
+    const image = new Image();
+    const timer = window.setTimeout(() => resolve(false), 10000);
+    image.onload = () => { window.clearTimeout(timer); resolve(true); };
+    image.onerror = () => { window.clearTimeout(timer); resolve(false); };
+    image.src = imageUrl(src);
+  });
+}
+
+function openCategoryForm(category = null) {
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div><form id="category-form" data-category-id="${escapeHtml(category?.id || "")}"><label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label><label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label><div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div><label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label><label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder || 0)}"></label><label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label><div class="form-actions"><button class="button">Save category</button></div></form></section></div>`;
+}
+
+function updateMenu() {
+  const user = state.auth.user;
+  const adminLink = document.querySelector("#admin-nav");
+  if (adminLink) adminLink.hidden = !state.auth.isAdmin;
+  const footerAdminLink = document.querySelector("#admin-footer-nav");
+  if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
+  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+}
+
+function route() {
+  state.route = path();
+  const [routeName, routeId] = state.route.split("?")[0].split("/");
+  menu.hidden = true;
+  document.querySelector("#menu-button").setAttribute("aria-expanded", "false");
+  if (renderCatalogGate(state.route)) return;
+  if (routeName === "admin" && firebaseReady && !state.auth.configured) {
+    app.innerHTML = `<section class="page-shell loading-content" role="status" aria-label="Checking administrator access" aria-busy="true"><div class="empty-state"><span class="loader" aria-hidden="true"></span><h2>Verifying administrator access</h2><p>Checking your secure Two Twenty account.</p></div></section>`;
+    return;
+  }
+  if (routeName === "home") home();
+  else if (routeName === "shop") shop();
+  else if (routeName === "product") productPage(decodeURIComponent(routeId || ""));
+  else if (routeName === "preorder") preorderPage(decodeURIComponent(routeId || "").split("?")[0]);
+  else if (routeName === "account") { app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Your Two Twenty account</h2><p>View your profile and live order updates.</p><button class="button" data-action="account">Open account</button></div></section>`; }
+  else if (routeName === "admin") state.auth.isAdmin ? adminShell() : app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Admin access is protected.</h2><p>${state.auth.user ? "This signed-in account is not an authorised administrator." : "Sign in with an authorised account to continue."}</p><button class="button" data-action="${state.auth.user ? "account" : "open-signin"}">${state.auth.user ? "View account" : "Sign in"}</button></div></section>`;
+  else home();
+}
+
+function renderState() {
+  document.querySelector("#cart-count").textContent = getCount();
+  updateMenu();
+  if (renderCatalogGate(state.route)) return;
+  const routeName = state.route.split("?")[0];
+  if (routeName === "home") home();
+  else if (routeName === "shop") shop();
+  else if (routeName.startsWith("product/")) productPage(decodeURIComponent(routeName.split("/")[1]));
+  else if (routeName.startsWith("preorder/")) preorderPage(decodeURIComponent(routeName.split("/")[1]));
+  else if (state.route === "admin" && state.auth.isAdmin) { adminShell(); }
+}
+
+async function submitCheckout(form) {
+  if (!state.auth.user) throw new Error("Please sign in before checkout.");
+  const data = new FormData(form);
+  const customer = { name: String(data.get("name") || "").trim(), email: String(data.get("email") || "").trim(), phone: String(data.get("phone") || "").trim(), address: String(data.get("address") || "").trim(), note: String(data.get("note") || "").trim() };
+  const cart = getItems();
+  if (!cart.length) throw new Error("Your bag is empty.");
+  if (state.isSubmittingOrder) throw new Error("Your order is already being submitted.");
+  const ordinary = cart.filter(item => !item.preorder);
+  const preorderItems = cart.filter(item => item.preorder);
+  if (ordinary.length && preorderItems.length) throw new Error("Pre-orders and in-stock items must be submitted separately. Remove one type of item from your bag first.");
+  for (const item of ordinary) {
+    const product = productById(item.productId);
+    const variant = findVariant(product, item.variantId);
+    if (!product || product.active !== true || !variant || variant.stock < item.quantity) throw new Error(`${item.name} (${item.size} / ${item.color}) is no longer available in that quantity. Your bag has not been submitted.`);
+  }
+  for (const item of preorderItems) {
+    const product = productById(item.productId);
+    if (!product?.preorderEnabled || preorderRemaining(product) < item.quantity) throw new Error(`${item.name} is no longer accepting that pre-order quantity.`);
+  }
+  state.isSubmittingOrder = true;
+  try {
+    if (ordinary.length) {
+      state.orderSubmissionId = state.orderSubmissionId || crypto.randomUUID();
+      await submitOrder({ requestId: state.orderSubmissionId, customer, paymentMethod: String(data.get("paymentMethod") || "").trim(), items: ordinary.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) });
+      state.orderSubmissionId = null;
+    }
+    if (preorderItems.length) await submitOrder({ customer, items: preorderItems.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) }, true);
+    clearCart();
+    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p><button class="button" data-action="close-overlay">Continue shopping</button></section></div>`;
+    notify("Your order request was submitted.", "success");
+  } finally {
+    state.isSubmittingOrder = false;
+  }
+}
+
+document.addEventListener("click", async event => {
+  const actionElement = event.target.closest("[data-action]");
+  const action = actionElement?.dataset.action;
+  const productCard = event.target.closest("[data-product]");
+  if (productCard && !action) { location.hash = productUrl(productCard.dataset.product); return; }
+  if (!action) {
+    const product = event.target.closest("[data-size], [data-color]");
+    if (product) {
+      if (product.dataset.size) state.selectedSize = product.dataset.size;
+      if (product.dataset.color) state.selectedColor = product.dataset.color;
+      const variant = productChoiceVariant();
+      state.selectedVariant = variant?.id || "";
+      productPage(state.currentProductId);
+      return;
+    }
+    const thumb = event.target.closest("[data-image]");
+    if (thumb) { state.selectedImage = thumb.dataset.image; productPage(state.currentProductId); return; }
+    const tab = event.target.closest("[data-admin-tab]");
+    if (tab) { state.adminTab = tab.dataset.adminTab; renderAdminTab(); return; }
+    const edit = event.target.closest("[data-edit-product]");
+    if (edit) { openProductForm(findProduct(edit.dataset.editProduct)); return; }
+    const categoryEdit = event.target.closest("[data-edit-category]");
+    if (categoryEdit) { openCategoryForm(state.adminCategories.find(item => item.id === categoryEdit.dataset.editCategory)); return; }
+    const hide = event.target.closest("[data-hide-product]");
+    if (hide) {
+      const product = findProduct(hide.dataset.hideProduct);
+      await withLoading(hide, product.active === false ? "Restoring…" : "Saving…", async () => {
+        try { await saveProduct({ ...product, active: product.active === false }, state.auth.isAdmin); notify(product.active === false ? "Product restored." : "Product deactivated.", "success"); }
+        catch (error) { showError(error); }
+      });
+      return;
+    }
+    const deleteButton = event.target.closest("[data-delete-product]");
+    if (deleteButton) {
+      if (!confirm("Permanently remove this product? This cannot be undone.")) return;
+      await withLoading(deleteButton, "Deleting…", async () => {
+        try { await deleteProduct(deleteButton.dataset.deleteProduct, state.auth.isAdmin); notify("Product removed.", "success"); }
+        catch (error) { showError(error); }
+      });
+      return;
+    }
+    const removeCategoryButton = event.target.closest("[data-remove-category]");
+    if (removeCategoryButton) {
+      if (!confirm("Remove this category? Products using it will remain in the catalogue.")) return;
+      await withLoading(removeCategoryButton, "Deleting…", async () => {
+        try { await removeCategory(removeCategoryButton.dataset.removeCategory, state.auth.isAdmin); notify("Category removed.", "success"); }
+        catch (error) { showError(error); }
+      });
+      return;
+    }
+    const saveStock = event.target.closest("[data-save-stock]");
+    if (saveStock) {
+      const input = document.querySelector(`[data-stock-product="${CSS.escape(saveStock.dataset.saveStock)}"][data-stock-variant="${CSS.escape(saveStock.dataset.variant)}"]`);
+      const product = findProduct(saveStock.dataset.saveStock);
+      await withLoading(saveStock, "Saving…", async () => {
+        try {
+          await saveProduct({ ...product, variants: product.variants.map(item => item.id === saveStock.dataset.variant ? { ...item, stock: Number(input.value) } : item) }, state.auth.isAdmin);
+          notify("Inventory updated.", "success");
+        } catch (error) { input.value = String(findVariant(product, saveStock.dataset.variant)?.stock ?? 0); showError(error); }
+      });
+      return;
+    }
+    const cartQty = event.target.closest("[data-cart-qty]");
+    if (cartQty) {
+      const row = cartQty.closest("[data-cart-key]");
+      const item = getItems().find(item => cartItemKey(item) === row.dataset.cartKey);
+      if (!item) return;
+      const product = productById(item.productId);
+      const variant = findVariant(product, item.variantId);
+      const quantity = item.quantity + Number(cartQty.dataset.cartQty);
+      if (quantity > item.quantity && !item.preorder && (!variant || quantity > variant.stock)) { notify("There is not enough stock for that quantity.", "error"); return; }
+      if (item.preorder) {
+        const otherQuantity = getItems().filter(other => other !== item && other.productId === item.productId && other.preorder).reduce((sum, other) => sum + other.quantity, 0);
+        if (otherQuantity + quantity > preorderRemaining(product)) { notify("That exceeds the remaining pre-order limit.", "error"); return; }
+      }
+      updateCartItem(row.dataset.cartKey, quantity);
+      cartDrawer();
+      return;
+    }
+  }
+  if (action === "close-overlay") {
+    if (event.target === actionElement || actionElement.classList.contains("close-button") || actionElement.matches("a")) overlay.innerHTML = "";
+    else if (event.target.classList.contains("drawer-backdrop") || event.target.classList.contains("modal-backdrop")) overlay.innerHTML = "";
+  } else if (action === "retry-catalog") {
+    window.location.reload();
+  } else if (action === "retry-admin") {
+    window.location.reload();
+  } else if (action === "retry-profile") {
+    if (state.auth.user) startCustomerProfileWatch(state.auth.user.uid);
+  } else if (action === "retry-account-data") {
+    accountPage();
+  } else if (action === "continue-shopping") overlay.innerHTML = "";
+  else if (action === "open-signin") authModal("signin");
+  else if (action === "open-register") authModal("register");
+  else if (action === "switch-register") authModal("register");
+  else if (action === "switch-signin") authModal("signin");
+  else if (action === "forgot-password") authModal("reset");
+  else if (action === "account") { state.auth.user ? accountPage() : authModal("signin"); }
+  else if (action === "cart") cartDrawer();
+  else if (action === "checkout") checkoutModal();
+  else if (action === "signout") {
+    await withLoading(actionElement, "Signing out…", async () => {
+      try { await logoutCustomer(); overlay.innerHTML = ""; notify("You have signed out.", "success"); }
+      catch (error) { showError(error); }
+    });
+  } else if (action === "orders") { document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }); }
+  else if (action === "new-product") openProductForm();
+  else if (action === "new-category") openCategoryForm();
+  else if (action === "add-variant") {
+    const row = document.createElement("div");
+    row.className = "variant-editor";
+    row.dataset.variantRow = "";
+    row.innerHTML = `<input class="field variant-size" placeholder="Size" required><input class="field variant-color" placeholder="Colour" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="0" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${crypto.randomUUID()}">`;
+    document.querySelector("#variant-list")?.append(row);
+  } else if (action === "remove-variant") {
+    if (document.querySelectorAll("[data-variant-row]").length > 1) actionElement.closest("[data-variant-row]").remove();
+    else notify("A product needs at least one size and colour variant.", "error");
+  } else if (action === "add-image-path") {
+    const row = document.createElement("div");
+    row.className = "image-path-row";
+    row.style.cssText = "display:flex;gap:6px;margin:6px 0";
+    row.innerHTML = `<input class="field image-path" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button>`;
+    document.querySelector("#product-images")?.append(row);
+  } else if (action === "remove-image") actionElement.closest(".image-path-row")?.remove();
+  else if (action === "add-cart" || action === "buy-now" || action === "preorder") {
+    const product = findProduct(state.currentProductId);
+    const variant = productChoiceVariant();
+    const quantity = Number(document.querySelector("#product-quantity")?.textContent || 1);
+    if (!product || !variant) { notify("Select an available size and colour.", "error"); return; }
+    const isPreorder = action === "preorder";
+    if (isPreorder ? !product.preorderEnabled || preorderRemaining(product) < quantity : variant.stock < quantity) { notify("That selection is no longer available.", "error"); return; }
+    if (isPreorder) {
+      state.selectedQuantity = quantity;
+      location.hash = `#preorder/${encodeURIComponent(product.id)}?variant=${encodeURIComponent(variant.id)}&quantity=${quantity}`;
+      return;
+    }
+    if (getItems().some(item => item.preorder !== isPreorder)) { notify("Submit pre-orders separately from in-stock items. Remove one type from your bag first.", "error"); return; }
+    const alreadyInBag = getItems().filter(item => item.productId === product.id && item.variantId === variant.id && item.preorder === isPreorder).reduce((sum, item) => sum + item.quantity, 0);
+    if (!isPreorder && alreadyInBag + quantity > variant.stock) { notify("Your bag already contains the available stock for this selection.", "error"); return; }
+    if (isPreorder && alreadyInBag + quantity > preorderRemaining(product)) { notify("Your bag already contains the available pre-order quantity.", "error"); return; }
+    addToCart({ productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: isPreorder, expectedArrival: product.expectedArrival || "" });
+    notify(isPreorder ? "Pre-order added to your bag." : `${product.name} added to your bag.`, "success");
+    if (action === "buy-now") checkoutModal();
+  } else if (action === "confirm-preorder") {
+    const product = findProduct(state.currentProductId);
+    const variant = productChoiceVariant();
+    const quantity = Number(state.selectedQuantity || 1);
+    if (!product || !variant || !product.preorderEnabled || preorderRemaining(product) < quantity) { notify("This pre-order is no longer available.", "error"); return; }
+    if (getItems().some(item => !item.preorder)) { notify("Submit pre-orders separately from in-stock items. Remove one type from your bag first.", "error"); return; }
+    const alreadyInBag = getItems().filter(item => item.productId === product.id && item.preorder).reduce((sum, item) => sum + item.quantity, 0);
+    if (alreadyInBag + quantity > preorderRemaining(product)) { notify("Your bag already contains the available pre-order quantity.", "error"); return; }
+    addToCart({ productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: true, expectedArrival: product.expectedArrival || "" });
+    notify("Pre-order added to your bag.", "success");
+    cartDrawer();
+  } else if (action === "quantity") {
+    const quantity = document.querySelector("#product-quantity");
+    const product = findProduct(state.currentProductId);
+    const variant = productChoiceVariant();
+    const max = variant?.stock || (product?.preorderEnabled ? preorderRemaining(product) : 1);
+    state.selectedQuantity = Math.max(1, Math.min(max || 1, Number(quantity.textContent) + Number(actionElement.dataset.quantity)));
+    quantity.textContent = state.selectedQuantity;
+  } else if (action === "remove-cart") {
+    const row = actionElement.closest("[data-cart-key]");
+    const item = getItems().find(item => cartItemKey(item) === row.dataset.cartKey);
+    removeCartItem(row.dataset.cartKey);
+    notify(`${item?.name || "Item"} removed from your bag.`, "success");
+    cartDrawer();
+  } else if (action === "cart-qty") {
+    const row = actionElement.closest("[data-cart-key]");
+    const item = getItems().find(item => cartItemKey(item) === row.dataset.cartKey);
+    if (!item) return;
+    const product = productById(item.productId);
+    const variant = findVariant(product, item.variantId);
+    const quantity = item.quantity + Number(actionElement.dataset.cartQty);
+    if (quantity > item.quantity && !item.preorder && (!variant || quantity > variant.stock)) { notify("There is not enough stock for that quantity.", "error"); return; }
+    if (item.preorder) {
+      const otherQuantity = getItems().filter(other => other !== item && other.productId === item.productId && other.preorder).reduce((sum, other) => sum + other.quantity, 0);
+      if (otherQuantity + quantity > preorderRemaining(product)) { notify("That exceeds the remaining pre-order limit.", "error"); return; }
+    }
+    updateCartItem(row.dataset.cartKey, quantity);
+    cartDrawer();
+  } else if (action === "clear-filters") { state.filters = {}; shop(); }
+  else if (action === "open-search") { location.hash = "#shop"; setTimeout(() => document.querySelector("#filter-search")?.focus(), 0); }
+  else if (action === "toggle-menu") {
+    menu.hidden = !menu.hidden;
+    document.querySelector("#menu-button").setAttribute("aria-expanded", String(!menu.hidden));
+  }
+});
+
+document.addEventListener("keydown", event => {
+  const cardElement = event.target.closest("[data-product]");
+  if (cardElement && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    location.hash = productUrl(cardElement.dataset.product);
+  }
+});
+
+document.addEventListener("click", event => {
+  const quantity = event.target.closest("[data-quantity]");
+  if (quantity) {
+    const product = findProduct(state.currentProductId);
+    const variant = productChoiceVariant();
+    const max = variant?.stock || preorderRemaining(product) || 1;
+    const target = document.querySelector("#product-quantity");
+    if (target) {
+      state.selectedQuantity = Math.max(1, Math.min(max, Number(target.textContent) + Number(quantity.dataset.quantity)));
+      target.textContent = state.selectedQuantity;
+    }
+  }
+});
+
+document.addEventListener("click", event => {
+  if (event.target.closest("[data-stop]")) event.stopPropagation();
+});
+
+document.addEventListener("input", event => {
+  if (event.target.id === "filter-search") {
+    state.filters.search = event.target.value;
+    const cursor = event.target.selectionStart;
+    shop();
+    const input = document.querySelector("#filter-search");
+    input.focus();
+    input.setSelectionRange(cursor, cursor);
+  }
+  if (event.target.matches(".image-path")) {
+    const root = document.querySelector("#image-previews");
+    if (root) {
+      root.innerHTML = "";
+      document.querySelectorAll(".image-path").forEach(input => {
+        if (input.value.trim()) addImagePreview(input.value.trim());
+      });
+    }
+  }
+  if (event.target.matches(".category-image")) {
+    const root = document.querySelector("#category-image-preview");
+    if (root) root.innerHTML = event.target.value.trim() ? renderImage(imageUrl(event.target.value.trim()), "Category image preview") : "";
+  }
+});
+
+document.addEventListener("change", event => {
+  const orderStatus = event.target.closest("[data-order-status]");
+  if (orderStatus) {
+    const previousStatus = statusForDisplay(state.orders.find(item => item.id === orderStatus.dataset.orderStatus)?.status || "Pending");
+    withLoading(orderStatus, "Updating order…", async () => {
+      try {
+        await updateOrderStatus(orderStatus.dataset.orderStatus, orderStatus.value, state.auth.isAdmin);
+        notify("Order status updated.", "success");
+      } catch (error) {
+        orderStatus.value = previousStatus;
+        showError(error);
+      }
+      });
+    return;
+  }
+  const preorderStatus = event.target.closest("[data-preorder-status]");
+  if (preorderStatus) {
+    const previousStatus = statusForDisplay(state.preorders.find(item => item.id === preorderStatus.dataset.preorderStatus)?.status || "Pending");
+    withLoading(preorderStatus, "Updating pre-order…", async () => {
+      try {
+        await updatePreorderStatus(preorderStatus.dataset.preorderStatus, preorderStatus.value, state.auth.isAdmin);
+        notify("Pre-order status updated.", "success");
+      } catch (error) {
+        preorderStatus.value = previousStatus;
+        showError(error);
+      }
+      });
+    return;
+  }
+  const filter = event.target.dataset.filter;
+  if (filter) {
+    state.filters[filter] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+    shop();
+  }
+  if (event.target.matches("[data-cart-variant]")) {
+    const key = event.target.dataset.cartVariant;
+    const item = getItems().find(row => cartItemKey(row) === key);
+    const product = item && productById(item.productId);
+    const variant = product?.variants?.find(row => row.id === event.target.value);
+    if (!item || !variant || !changeCartVariant(key, variant, preorderRemaining(product))) {
+      notify("That size and colour cannot fit your current quantity.", "error");
+      cartDrawer();
+      return;
+    }
+    cartDrawer();
+  }
+});
+
+document.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.target;
+  if (form.dataset.submitting === "true") return;
+  if (form.id === "checkout-form" && state.isSubmittingOrder) return;
+  const submitButton = form.querySelector('button[type="submit"],button:not([type])');
+  form.dataset.submitting = "true";
+  const formTitle = document.querySelector("#account-title")?.textContent || "";
+  const loadingLabel = form.id === "auth-form"
+    ? formTitle === "Reset password" ? "Sending link…" : formTitle === "Create your account" ? "Creating account…" : "Signing in…"
+    : form.id === "checkout-form" ? "Submitting order…"
+      : form.id === "product-form" ? "Saving product…"
+        : form.id === "category-form" ? "Saving category…"
+          : form.id === "settings-form" ? "Saving settings…"
+            : "Updating profile…";
+  const restoreLoading = beginLoading(submitButton, loadingLabel);
+  form.setAttribute("aria-busy", "true");
+  try {
+    if (form.id === "auth-form") {
+      const data = new FormData(form);
+      const title = document.querySelector("#account-title")?.textContent || "";
+      if (title === "Reset password") {
+        await resetPassword(data.get("email"));
+        notify("Password reset email sent.", "success");
+        authModal("signin");
+      } else if (title === "Create your account") {
+        await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
+        overlay.innerHTML = "";
+        notify("Your account has been created.", "success");
+      } else {
+        await loginCustomer(data.get("email"), data.get("password"));
+        overlay.innerHTML = "";
+        notify("You are signed in.", "success");
+      }
+    } else if (form.id === "product-form") {
+      const data = new FormData(form);
+      const images = [...document.querySelectorAll(".image-path")].map(input => input.value.trim()).filter(Boolean);
+      const unloaded = [];
+      for (const image of images) if (!await imageReferenceLoads(image)) unloaded.push(image);
+      if (unloaded.length) throw new Error(`Could not load product image: ${unloaded[0]}. Check the path and try again.`);
+      const variants = [...form.querySelectorAll("[data-variant-row]")].map(row => ({ id: row.querySelector(".variant-id").value, size: row.querySelector(".variant-size").value, color: row.querySelector(".variant-color").value, stock: Number(row.querySelector(".variant-stock").value) }));
+      const original = form.dataset.productId ? (findProduct(form.dataset.productId) || state.adminProducts.find(item => item.id === form.dataset.productId)) : {};
+      await saveProduct({ ...original, id: form.dataset.productId, name: data.get("name"), description: data.get("description"), price: data.get("price"), categoryId: data.get("categoryId"), images, variants, active: data.has("active"), featured: data.has("featured"), newArrival: data.has("newArrival"), preorderEnabled: data.has("preorderEnabled"), preorderLimit: data.get("preorderLimit"), expectedArrival: data.get("expectedArrival"), condition: data.get("condition"), details: data.get("details"), sku: data.get("sku") || form.dataset.productId }, state.auth.isAdmin);
+      overlay.innerHTML = "";
+      notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
+    } else if (form.id === "category-form") {
+      const data = new FormData(form);
+      await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
+      overlay.innerHTML = "";
+      notify("Category saved.", "success");
+    } else if (form.id === "settings-form") {
+      const data = new FormData(form);
+      const deliveryFee = data.get("deliveryFee");
+      if (deliveryFee !== "" && (!Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0)) throw new Error("Enter a non-negative delivery fee or leave the field empty.");
+      await saveSettings({ storeName: data.get("storeName"), slogan: data.get("slogan"), currency: data.get("currency"), country: data.get("country"), whatsappNumber: data.get("whatsappNumber"), announcement: data.get("announcement") || "", paymentMethods: data.get("paymentMethods") || "", deliveryInstructions: data.get("deliveryInstructions") || "", deliveryFee: data.get("deliveryFee") || "", bannerEnabled: data.has("bannerEnabled"), bannerEyebrow: data.get("bannerEyebrow") || "", bannerTitle: data.get("bannerTitle") || "", bannerBody: data.get("bannerBody") || "", bannerLink: data.get("bannerLink") || "", bannerCta: data.get("bannerCta") || "" }, state.auth.isAdmin);
+      notify("Store settings saved.", "success");
+    } else if (form.id === "checkout-form") await submitCheckout(form);
+    else if (form.id === "profile-form") {
+      const data = new FormData(form);
+      await updateCustomerProfile(state.auth.user.uid, { name: data.get("name"), phone: data.get("phone") });
+      notify("Profile updated.", "success");
+    }
+  } catch (error) { showError(error); }
+  finally {
+    delete form.dataset.submitting;
+    form.removeAttribute("aria-busy");
+    restoreLoading?.();
+  }
+});
+
+document.querySelector("#menu-button").addEventListener("click", () => {
+  menu.hidden = !menu.hidden;
+  document.querySelector("#menu-button").setAttribute("aria-expanded", String(!menu.hidden));
+});
+document.querySelector("#search-button").addEventListener("click", () => { location.hash = "#shop"; setTimeout(() => document.querySelector("#filter-search")?.focus(), 40); });
+document.querySelector("#account-button").addEventListener("click", () => state.auth.user ? accountPage() : authModal("signin"));
+document.querySelector("#cart-button").addEventListener("click", cartDrawer);
+document.querySelector("#year").textContent = new Date().getFullYear();
+window.addEventListener("hashchange", () => {
+  window.clearTimeout(routeTransitionTimer);
+  app.classList.remove("route-enter");
+  route();
+  window.requestAnimationFrame(() => app.classList.add("route-enter"));
+  routeTransitionTimer = window.setTimeout(() => app.classList.remove("route-enter"), 260);
+});
+window.addEventListener("keydown", event => { if (event.key === "Escape") { overlay.innerHTML = ""; menu.hidden = true; } });
+window.addEventListener("offline", () => {
+  state.offline = true;
+  if (!state.catalogReady && isStorefrontRoute(state.route)) {
+    state.catalogOffline = true;
+    state.catalogError = "You're offline. Check your connection and try again.";
+    renderCatalogGate(state.route);
+  }
+  notify("You are offline. Store data may be out of date and updates will not save until you reconnect.", "error", 7000);
+});
+window.addEventListener("online", () => {
+  state.offline = false;
+  if (state.catalogOffline && !state.catalogReady) {
+    state.catalogOffline = false;
+    window.location.reload();
+    return;
+  }
+  notify("Connection restored. Live store data is reconnecting.", "success");
+});
+subscribeCart(() => { document.querySelector("#cart-count").textContent = getCount(); });
+watchAuth(authState => {
+  const nextUid = authState.user?.uid || null;
+  if (state.currentAuthUid !== nextUid) {
+    state.orderUnsubscribe?.(); state.preorderUnsubscribe?.();
+    state.orderUnsubscribe = null; state.preorderUnsubscribe = null;
+    state.stopCustomerProfile?.();
+    state.stopCustomerProfile = null;
+    state.customerProfile = null;
+    state.customerProfileReady = !nextUid;
+    state.customerProfileError = "";
+    state.customerOrders = []; state.customerPreorders = [];
+    state.customerOrdersReady = !nextUid;
+    state.customerPreordersReady = !nextUid;
+    state.customerOrdersError = ""; state.customerPreordersError = "";
+    state.currentAuthUid = nextUid;
+  }
+  state.auth = authState;
+  if (nextUid && firebaseReady && !state.stopCustomerProfile) startCustomerProfileWatch(nextUid);
+  updateMenu();
+  if (authState.error) notify("Unable to verify admin permissions.", "error");
+  if (authState.isAdmin) startAdminListeners();
+  else {
+    state.stopAdminOrders?.(); state.stopAdminPreorders?.();
+    state.stopAdminProducts?.();
+    state.stopAdminOrders = null; state.stopAdminPreorders = null;
+    state.stopAdminProducts = null;
+    state.stopAdminCategories?.();
+    state.stopAdminCategories = null;
+    state.orders = []; state.preorders = [];
+    state.adminProducts = []; state.adminCategories = [];
+    state.orderUnsubscribe?.(); state.preorderUnsubscribe?.();
+    state.orderUnsubscribe = null; state.preorderUnsubscribe = null;
+  }
+  if (state.route.split("?")[0] === "admin") route();
+});
+watchCatalog({
+  onProducts(products, fromCache) {
+    const previous = state.products;
+    const cart = getItems();
+    for (const item of cart) {
+      if (item.preorder) continue;
+      const oldVariant = previous.find(product => product.id === item.productId)?.variants?.find(variant => variant.id === item.variantId);
+      const nextProduct = products.find(product => product.id === item.productId);
+      const nextVariant = nextProduct?.variants?.find(variant => variant.id === item.variantId);
+      if (oldVariant && (!nextProduct || !nextVariant || Number(nextVariant.stock) < item.quantity)) {
+        notify(`${item.name} (${item.size} / ${item.color}) is no longer available in your bag quantity.`, "error", 5500);
+      }
+    }
+    state.products = products;
+    updateCatalogLoad("products", fromCache);
+  },
+  onCategories(categories, fromCache) {
+    state.categories = categories;
+    updateCatalogLoad("categories", fromCache);
+  },
+  onSettings(settings, fromCache) {
+    state.settings = settings;
+    state.adminLoads.settings = true;
+    delete state.adminErrors.settings;
+    if (state.route === "admin" && state.adminTab === "settings") renderAdminTab();
+    updateCatalogLoad("settings", fromCache);
+  },
+  onError(error, collectionName) {
+    state.catalogError = error.message;
+    console.error("Live catalogue update failed.", error);
+    if (!state.catalogReady) {
+      if (collectionName === "settings") {
+        state.adminLoads.settings = true;
+        state.adminErrors.settings = error.message;
+      }
+      renderCatalogGate(state.route);
+      if (collectionName === "settings" && state.route === "admin" && state.adminTab === "settings") renderAdminTab();
+    }
+    else notify("Connection issue: live store data may be out of date.", "error", 6000);
+  }
+});
+state.stopAdminOrders = null;
+state.stopAdminPreorders = null;
+const startAdminListeners = () => {
+  if (!state.auth.isAdmin || !firebaseReady || state.stopAdminOrders) return;
+  for (const name of ["products", "categories", "orders", "preorders"]) {
+    state.adminLoads[name] = false;
+    delete state.adminErrors[name];
+  }
+  const receive = (name, callback) => values => {
+    callback(values);
+    state.adminLoads[name] = true;
+    delete state.adminErrors[name];
+    if (state.route.split("?")[0] === "admin") renderAdminTab();
+  };
+  const fail = name => error => {
+    state.adminLoads[name] = true;
+    state.adminErrors[name] = error.message;
+    showError(error);
+    if (state.route.split("?")[0] === "admin") renderAdminTab();
+  };
+  state.stopAdminProducts = watchAdminCollection("products", receive("products", products => { state.adminProducts = products; }), fail("products"));
+  state.stopAdminCategories = watchAdminCollection("categories", receive("categories", categories => { state.adminCategories = categories; }), fail("categories"));
+  state.stopAdminOrders = watchAdminCollection("orders", receive("orders", orders => { state.orders = orders; }), fail("orders"));
+  state.stopAdminPreorders = watchAdminCollection("preorders", receive("preorders", preorders => { state.preorders = preorders; }), fail("preorders"));
+};
+if (!navigator.onLine && firebaseReady && !state.catalogReady) {
+  state.catalogOffline = true;
+  state.catalogError = "You're offline. Check your connection and try again.";
+}
+route();
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", finishInitialLoading, { once: true });
+else finishInitialLoading();

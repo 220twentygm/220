@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="description" content="Two Twenty — Gambian clothing, dialed in.">
+    <title>Two Twenty — DIALED IN.</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" media="print" onload="this.onload=null;this.media='all'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"></noscript>
+    <style>
+      #initial-loader { position: fixed; inset: 0; z-index: 20000; display: grid; place-items: center; background: #fff; color: #171717; opacity: 1; visibility: visible; transition: opacity .32s ease, visibility .32s ease; animation: initial-loader-failsafe .5s ease 15s forwards; }
+      #initial-loader .initial-loader-content { display: grid; justify-items: center; gap: 12px; }
+      #initial-loader .initial-loader-brand { font: 700 16px/1.2 Manrope, sans-serif; letter-spacing: .2em; }
+      #initial-loader .initial-loader-motto { color: #777; font: 500 8px/1.2 "DM Sans", sans-serif; letter-spacing: .29em; }
+      #initial-loader .initial-loader-spinner { width: 25px; height: 25px; margin-top: 20px; border: 2px solid #e8e8e6; border-top-color: #171717; border-radius: 50%; animation: initial-loader-spin .8s linear infinite; }
+      #initial-loader.is-leaving { opacity: 0; visibility: hidden; pointer-events: none; }
+      @keyframes initial-loader-spin { to { transform: rotate(360deg); } }
+      @keyframes initial-loader-failsafe { to { opacity: 0; visibility: hidden; pointer-events: none; } }
+      @media (prefers-reduced-motion: reduce) { #initial-loader { animation: initial-loader-failsafe .01ms linear 15s forwards; transition-duration: .01ms; } #initial-loader .initial-loader-spinner { animation: none; } }
+    </style>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <div id="initial-loader" role="status" aria-live="polite">
+      <div class="initial-loader-content"><span class="initial-loader-brand">TWO TWENTY</span><span class="initial-loader-motto">DIALED IN.</span><span class="initial-loader-spinner" aria-hidden="true"></span><span class="visually-hidden">Loading the Two Twenty store</span></div>
+    </div>
+    <div id="announcement" class="announcement">220 — THE GAMBIA, DIALED IN.</div>
+    <header class="site-header">
+      <button id="menu-button" class="icon-button mobile-menu-button" aria-label="Open menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <a class="brand" href="#home" aria-label="Two Twenty home"><span class="brand-name">TWO TWENTY</span><span class="brand-motto">DIALED IN.</span></a>
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a href="#shop">Shop all</a>
+        <a href="#shop?filter=new">New arrivals</a>
+        <a href="#shop?filter=category">Collections</a>
+        <a id="admin-nav" href="#admin" hidden>Admin</a>
+      </nav>
+      <div class="header-actions">
+        <button id="search-button" class="icon-button" aria-label="Search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
+        </button>
+        <button id="account-button" class="icon-button desktop-account" aria-label="Account">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c.7-4 3.2-6 7.5-6s6.8 2 7.5 6"/></svg>
+        </button>
+        <button id="cart-button" class="icon-button cart-action" aria-label="Shopping bag">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg><span id="cart-count" class="cart-count">0</span>
+        </button>
+      </div>
+    </header>
+    <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" hidden></nav>
+    <main id="app" tabindex="-1">
+      <section class="page-shell bootstrap-fallback"><div class="empty-state"><p class="section-kicker">DIALED IN.</p><h1>The store could not start.</h1><p>Check your connection and refresh the page to try again.</p><a class="button button-outline" href="">Refresh page</a></div></section>
+    </main>
+    <footer id="site-footer" class="site-footer">
+      <div class="footer-main">
+        <div><a class="brand footer-brand" href="#home"><span class="brand-name">TWO TWENTY</span><span class="brand-motto">DIALED IN.</span></a><p>Rooted in The Gambia. Made to move with you.</p></div>
+        <div class="footer-links"><a href="#shop">Shop</a><a href="#account">Your account</a><a id="admin-footer-nav" href="#admin" hidden>Admin</a></div>
+        <div class="footer-note">220 is The Gambia's international dialing code.<br>Our number. Our point of view.</div>
+      </div>
+      <div class="footer-bottom"><span>© <span id="year"></span> Two Twenty</span><span>DIALED IN.</span></div>
+    </footer>
+    <div id="overlay-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
