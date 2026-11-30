@@ -30,13 +30,13 @@ Orders are written only by the authenticated `createOrder` callable function. Fi
 
 - `orderId`, `orderNumber`, `customerUid`
 - `customerName`, `customerEmail`, `customerPhone`, `customerNote`
-- `deliveryRequired`, `deliveryMethod` (`Delivery` or `Pickup`), `deliveryAddress` (required only for delivery)
+- `deliveryRequired`, `deliveryMethod` (`Delivery` or `Pickup`), `deliveryZone` (when configured), `deliveryAddress` (required only for delivery)
 - `products`: array of product ID/name, variant ID, selected size/colour, quantity, server-read unit-price snapshot, line total, and image path
 - `subtotal`, `deliveryFee`, `total`, `currency`
 - `paymentMethod`, `paymentStatus` (`Unpaid`), `status` (`Pending`), `inventoryCommitted`
 - `createdAt`, `updatedAt`: Firestore server timestamps
 
-The browser does not submit trusted prices or totals. The function reads current product prices and configured payment methods. Pickup orders have a zero delivery fee and do not require an address. Delivery orders use the configured fee; if none is configured, `total` and `deliveryFee` remain `null` until an administrator reviews and confirms the order. Confirmation rechecks current stock and decrements it atomically. Cancellation after confirmation restores that stock in the same kind of transaction. Repeating the same submission ID returns the existing order instead of creating a duplicate.
+The browser does not submit trusted prices or totals. The function reads current product prices and configured payment methods. Pickup orders have a zero delivery fee and do not require an address. Delivery orders use the configured fee for the selected area; if no areas are configured, they use the default delivery fee. If neither is configured, `total` and `deliveryFee` remain `null` until an administrator reviews and confirms the order. Confirmation rechecks the area fee and current stock; stock is decremented atomically. Cancellation after confirmation restores that stock in the same kind of transaction. Repeating the same submission ID returns the existing order instead of creating a duplicate.
 
 Allowed order statuses, in workflow order, are `Pending`, `Confirmed`, `Processing`, `Ready for Delivery`, `Delivered`, and `Cancelled`. The admin interface presents customer details and server-calculated snapshots for review before confirmation.
 
@@ -65,13 +65,13 @@ Customers cannot create or edit these documents from the website. Admin status i
 ### `settings/store`
 
 - `storeName`, `slogan`, `currency`, `country`, `whatsappNumber`
-- `deliverySettings`: `{ deliveryFee, instructions }`
+- `deliverySettings`: `{ deliveryFee, zones: [{ name, fee }], instructions }`; configured area fees take priority over the default fee
 - `availablePaymentMethods`: array of methods actually offered by the store
 - `socialLinks`: `{ whatsappUrl, tiktokUrl, wavePaymentUrl }` (optional HTTPS links)
-- `homepage`: announcement and promotional-banner configuration
+- `homepage`: announcement and up to three promotional banners, each with `enabled`, `eyebrow`, `title`, `body`, `link`, and `cta`
 - `updatedAt`: server timestamp
 
-The project does not invent delivery fees, payment methods, phone numbers, or store policies. Configure only details confirmed by the business. Set `deliveryFee` to `0` only if delivery is genuinely free; leave it unset until a real fee is decided. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered. Wave is shown at checkout but remains unavailable until a Wave link is entered and Wave is enabled in the payment-method list.
+The admin Store Settings tab lets administrators define delivery areas and their fees. Customers select an area at checkout to see the configured delivery estimate; the callable function independently reads and applies the matching fee. Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered. Wave is shown at checkout but remains unavailable until a Wave link is entered and Wave is enabled in the payment-method list.
 
 ### `preorders/{preorderId}` (optional storefront feature)
 

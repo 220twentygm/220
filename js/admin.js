@@ -88,6 +88,34 @@ export async function removeCategory(categoryId, isAdmin) {
 
 export async function saveSettings(settings, isAdmin) {
   requireAdmin(isAdmin);
+  const zones = (Array.isArray(settings.deliveryZones) ? settings.deliveryZones : []).map(zone => ({
+    name: String(zone.name || "").trim(),
+    fee: Number(zone.fee)
+  }));
+  const zoneNames = zones.map(zone => zone.name.toLowerCase());
+  if (zones.some(zone => !zone.name || zone.name.length > 120 || !Number.isFinite(zone.fee) || zone.fee < 0)) {
+    throw new Error("Every delivery area needs a name of 120 characters or fewer and a valid non-negative fee.");
+  }
+  if (new Set(zoneNames).size !== zoneNames.length) {
+    throw new Error("Each delivery area must have a unique name.");
+  }
+  const banners = (Array.isArray(settings.banners) ? settings.banners : [{
+    enabled: settings.bannerEnabled,
+    eyebrow: settings.bannerEyebrow,
+    title: settings.bannerTitle,
+    body: settings.bannerBody,
+    link: settings.bannerLink,
+    cta: settings.bannerCta
+  }]).slice(0, 3).map(banner => ({
+    enabled: Boolean(banner.enabled),
+    eyebrow: String(banner.eyebrow || "").trim(),
+    title: String(banner.title || "").trim(),
+    body: String(banner.body || "").trim(),
+    link: String(banner.link || "").trim(),
+    cta: String(banner.cta || "").trim()
+  }));
+  while (banners.length < 3) banners.push({ enabled: false, eyebrow: "", title: "", body: "", link: "", cta: "" });
+  const primaryBanner = banners[0];
   await setDoc(doc(db, "settings", "store"), {
     storeName: String(settings.storeName || "Two Twenty").trim(),
     slogan: String(settings.slogan || "DIALED IN.").trim(),
@@ -96,7 +124,8 @@ export async function saveSettings(settings, isAdmin) {
     whatsappNumber: String(settings.whatsappNumber || "").trim(),
     deliverySettings: {
       deliveryFee: settings.deliveryFee === "" || settings.deliveryFee == null ? null : Number(settings.deliveryFee),
-      instructions: String(settings.deliveryInstructions || "").trim()
+      instructions: String(settings.deliveryInstructions || "").trim(),
+      zones
     },
     socialLinks: {
       whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
@@ -106,12 +135,13 @@ export async function saveSettings(settings, isAdmin) {
     availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))],
     homepage: {
       announcement: String(settings.announcement || "").trim(),
-      bannerEnabled: Boolean(settings.bannerEnabled),
-      bannerEyebrow: String(settings.bannerEyebrow || "").trim(),
-      bannerTitle: String(settings.bannerTitle || "").trim(),
-      bannerBody: String(settings.bannerBody || "").trim(),
-      bannerLink: String(settings.bannerLink || "").trim(),
-      bannerCta: String(settings.bannerCta || "").trim()
+      banners,
+      bannerEnabled: primaryBanner.enabled,
+      bannerEyebrow: primaryBanner.eyebrow,
+      bannerTitle: primaryBanner.title,
+      bannerBody: primaryBanner.body,
+      bannerLink: primaryBanner.link,
+      bannerCta: primaryBanner.cta
     },
     updatedAt: serverTimestamp()
   }, { merge: true });

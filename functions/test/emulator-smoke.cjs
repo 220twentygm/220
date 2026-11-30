@@ -220,6 +220,35 @@ async function main() {
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 2, "pickup confirmation commits stock without a delivery fee");
   await callFunction("setOrderStatus", { orderId: pickup.orderId, status: "Cancelled" }, adminUser.idToken);
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "cancelling pickup restores stock");
+  await db.doc("settings/store").update({
+    deliverySettings: { deliveryFee: 5, instructions: "", zones: [{ name: "Banjul", fee: 12.5 }] }
+  });
+  const zoneOrder = await callFunction("createOrder", {
+    requestId: "smoke-order-zone-fee-0001",
+    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address", deliveryRequired: true, deliveryZone: "Banjul" },
+    paymentMethod: "Test method",
+    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+  }, customer.idToken);
+  const zoneOrderDocument = await db.doc(`orders/${zoneOrder.orderId}`).get();
+  assert.equal(zoneOrderDocument.data().deliveryZone, "Banjul");
+  assert.equal(zoneOrderDocument.data().deliveryFee, 12.5, "configured area fee takes priority over the default fee");
+  assert.equal(zoneOrderDocument.data().total, 32.5);
+  await callFunction("setOrderStatus", { orderId: zoneOrder.orderId, status: "Confirmed" }, adminUser.idToken);
+  assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 2);
+  await callFunction("setOrderStatus", { orderId: zoneOrder.orderId, status: "Cancelled" }, adminUser.idToken);
+  assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3);
+  await assert.rejects(
+    callFunction("createOrder", {
+      requestId: "smoke-order-invalid-zone-0001",
+      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address", deliveryRequired: true, deliveryZone: "Unknown" },
+      paymentMethod: "Test method",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /Choose a delivery area configured/
+  );
+  await db.doc("settings/store").update({
+    deliverySettings: { deliveryFee: 5, instructions: "", zones: [] }
+  });
   const ownOrderRead = await fetch(`${firestoreApi}/orders/${first.orderId}`, {
     headers: { authorization: `Bearer ${customer.idToken}` }
   });

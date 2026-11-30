@@ -53,7 +53,8 @@ function validateCustomer(customer) {
     address: String(customer?.address || "").trim().slice(0, 1000),
     note: String(customer?.note || "").trim().slice(0, 1000),
     deliveryRequired,
-    deliveryMethod: deliveryRequired ? "Delivery" : "Pickup"
+    deliveryMethod: deliveryRequired ? "Delivery" : "Pickup",
+    deliveryZone: deliveryRequired ? String(customer?.deliveryZone || "").trim().slice(0, 120) : ""
   };
   if (result.name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.email) || (deliveryRequired && result.address.length < 5)) {
     throw new HttpsError("invalid-argument", "Provide a valid name, email, and delivery address when delivery is selected.");
@@ -124,9 +125,20 @@ exports.createOrder = onCall(async request => {
     if (paymentMethod === "Wave" && !isHttpsLink(paymentLinks.wavePaymentUrl)) {
       throw new HttpsError("failed-precondition", "Wave payment is not available until the store adds its payment link.");
     }
-    const configuredFee = settings.deliverySettings?.deliveryFee;
-    const deliveryFee = !customer.deliveryRequired ? 0 : configuredFee == null ? null : Number(configuredFee);
-    if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
+    const deliveryZones = Array.isArray(settings.deliverySettings?.zones) ? settings.deliverySettings.zones : [];
+    let deliveryFee;
+    if (!customer.deliveryRequired) {
+      deliveryFee = 0;
+    } else if (deliveryZones.length) {
+      const zone = deliveryZones.find(item => String(item.name || "").trim().toLowerCase() === customer.deliveryZone.toLowerCase());
+      if (!zone) throw new HttpsError("failed-precondition", "Choose a delivery area configured by the store.");
+      deliveryFee = zone.fee == null ? null : Number(zone.fee);
+    } else {
+      const configuredFee = settings.deliverySettings?.deliveryFee;
+      deliveryFee = configuredFee == null ? null : Number(configuredFee);
+    }
+    if ((customer.deliveryRequired && deliveryZones.length && deliveryFee === null)
+      || (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0))) {
       throw new HttpsError("failed-precondition", "The store delivery fee is invalid. Contact the store administrator.");
     }
     const refs = requested.map(item => db.doc(`products/${item.productId}`));
@@ -175,6 +187,7 @@ exports.createOrder = onCall(async request => {
       deliveryAddress: customer.address,
       deliveryRequired: customer.deliveryRequired,
       deliveryMethod: customer.deliveryMethod,
+      deliveryZone: customer.deliveryZone,
       customerNote: customer.note,
       products: lineItems,
       subtotal,
@@ -291,7 +304,14 @@ exports.setOrderStatus = onCall(async request => {
       } else {
         const settingsSnapshot = await transaction.get(db.doc("settings/store"));
         const settings = settingsSnapshot.exists ? settingsSnapshot.data() : {};
-        deliveryFee = settings.deliverySettings?.deliveryFee;
+        const zones = Array.isArray(settings.deliverySettings?.zones) ? settings.deliverySettings.zones : [];
+        if (zones.length) {
+          const zone = zones.find(item => String(item.name || "").trim().toLowerCase() === String(order.deliveryZone || "").trim().toLowerCase());
+          if (!zone) throw new HttpsError("failed-precondition", "Choose a configured delivery area before confirming this order.");
+          deliveryFee = zone.fee == null ? null : Number(zone.fee);
+        } else {
+          deliveryFee = settings.deliverySettings?.deliveryFee;
+        }
         if (deliveryFee == null || !Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0) {
           throw new HttpsError("failed-precondition", "Configure a valid delivery fee in Store Settings before confirming a delivery order. Use 0 only if delivery is free.");
         }
