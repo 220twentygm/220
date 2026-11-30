@@ -7,6 +7,15 @@ function requireAdmin(isAdmin) {
 }
 
 const repositoryImagePath = value => /^(?:\.\/)?assets\/products\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_-][A-Za-z0-9._/-]*\.(?:avif|gif|jpe?g|png|webp)$/i.test(String(value || ""));
+const secureLink = (value, label) => {
+  const link = String(value || "").trim();
+  if (!link) return "";
+  let url;
+  try { url = new URL(link); }
+  catch { throw new Error(`Enter a complete HTTPS link for ${label}.`); }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error(`${label} links must be complete HTTPS links without credentials.`);
+  return url.href;
+};
 
 export async function saveProduct(product, isAdmin) {
   requireAdmin(isAdmin);
@@ -34,7 +43,6 @@ export async function saveProduct(product, isAdmin) {
     preorderLimit: Math.max(0, Math.floor(Number(product.preorderLimit) || 0)),
     expectedArrival: product.expectedArrival || "",
     sku: String(product.sku || "").trim(),
-    condition: String(product.condition || "").trim(),
     details: String(product.details || "").trim(),
     updatedAt: serverTimestamp()
   };
@@ -89,6 +97,11 @@ export async function saveSettings(settings, isAdmin) {
     deliverySettings: {
       deliveryFee: settings.deliveryFee === "" || settings.deliveryFee == null ? null : Number(settings.deliveryFee),
       instructions: String(settings.deliveryInstructions || "").trim()
+    },
+    socialLinks: {
+      whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
+      tiktokUrl: secureLink(settings.tiktokUrl, "TikTok"),
+      wavePaymentUrl: secureLink(settings.wavePaymentUrl, "Wave payment")
     },
     availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))],
     homepage: {

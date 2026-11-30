@@ -1,5 +1,5 @@
 import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from "firebase/auth";
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
 export function watchAuth(callback) {
@@ -51,6 +51,21 @@ export function resetPassword(email) {
 
 export function watchCustomerProfile(uid, callback, onError) {
   return onSnapshot(doc(db, "users", uid), snapshot => callback(snapshot.exists() ? snapshot.data() : {}), onError);
+}
+
+export function watchSavedProducts(uid, callback, onError) {
+  if (!firebaseReady) {
+    onError(new Error("Sign in and connect Firebase to view saved products."));
+    return () => {};
+  }
+  return onSnapshot(collection(db, "users", uid, "savedProducts"), snapshot => callback(snapshot.docs.map(item => item.id)), onError);
+}
+
+export async function setSavedProduct(uid, productId, saved) {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("Sign in to manage your saved products.");
+  const savedProduct = doc(db, "users", uid, "savedProducts", productId);
+  if (saved) await setDoc(savedProduct, { productId, createdAt: serverTimestamp() });
+  else await deleteDoc(savedProduct);
 }
 
 export async function updateCustomerProfile(uid, profile) {

@@ -12,9 +12,9 @@ This project uses the Firebase project configured in `firebase-config.ts` (`twen
 - `sizes` and `colors`: derived unique arrays of the variant sizes and colours
 - `active`, `featured`, `newArrival`
 - `createdAt`, `updatedAt`: Firestore server timestamps
-- Optional: `sku`, `condition`, `details`, `preorderEnabled`, `preorderLimit`, `preorderReserved`, `expectedArrival`
+- Optional: `sku`, `details`, `preorderEnabled`, `preorderLimit`, `preorderReserved`, `expectedArrival`
 
-An active product with all variant stock at zero displays as sold out. Inactive products are hidden from public catalogue queries.
+An active product marked `preorderEnabled` is request-only: customers cannot use normal checkout even if physical stock exists. Its pre-order limit is tracked separately from stock. Inactive products are hidden from public catalogue queries.
 
 ### `categories/{categoryId}`
 
@@ -22,20 +22,21 @@ An active product with all variant stock at zero displays as sold out. Inactive 
 - `active`, `displayOrder`
 - `createdAt`, `updatedAt`: Firestore server timestamps
 
-Category IDs are generated from the name for new categories. The admin dashboard can edit, activate/deactivate, reorder, and delete categories.
+Category IDs are generated from the name for new categories. The admin dashboard can edit, activate/deactivate, reorder, and delete categories. The storefront is presented as one unisex collection; organize categories by garment type rather than gender.
 
 ### `orders/{orderId}`
 
 Orders are written only by the authenticated `createOrder` callable function. Fields include:
 
 - `orderId`, `orderNumber`, `customerUid`
-- `customerName`, `customerEmail`, `customerPhone`, `deliveryAddress`, `customerNote`
+- `customerName`, `customerEmail`, `customerPhone`, `customerNote`
+- `deliveryRequired`, `deliveryMethod` (`Delivery` or `Pickup`), `deliveryAddress` (required only for delivery)
 - `products`: array of product ID/name, variant ID, selected size/colour, quantity, server-read unit-price snapshot, line total, and image path
 - `subtotal`, `deliveryFee`, `total`, `currency`
 - `paymentMethod`, `paymentStatus` (`Unpaid`), `status` (`Pending`), `inventoryCommitted`
 - `createdAt`, `updatedAt`: Firestore server timestamps
 
-The browser does not submit trusted prices or totals. The function reads current product prices and configured payment methods. If no delivery fee has been configured, `total` and `deliveryFee` remain `null`; the order stays Pending until an administrator configures the fee and confirms it. Confirmation rechecks current stock and decrements it atomically. Cancellation after confirmation restores that stock in the same kind of transaction. Repeating the same submission ID returns the existing order instead of creating a duplicate.
+The browser does not submit trusted prices or totals. The function reads current product prices and configured payment methods. Pickup orders have a zero delivery fee and do not require an address. Delivery orders use the configured fee; if none is configured, `total` and `deliveryFee` remain `null` until an administrator reviews and confirms the order. Confirmation rechecks current stock and decrements it atomically. Cancellation after confirmation restores that stock in the same kind of transaction. Repeating the same submission ID returns the existing order instead of creating a duplicate.
 
 Allowed order statuses, in workflow order, are `Pending`, `Confirmed`, `Processing`, `Ready for Delivery`, `Delivered`, and `Cancelled`. The admin interface presents customer details and server-calculated snapshots for review before confirmation.
 
@@ -45,6 +46,13 @@ Allowed order statuses, in workflow order, are `Pending`, `Confirmed`, `Processi
 - `createdAt`, `updatedAt`: server timestamps
 
 Passwords are handled only by Firebase Authentication and must never be stored in Firestore.
+
+### `users/{uid}/savedProducts/{productId}`
+
+- `productId`
+- `createdAt`: server timestamp
+
+Only the signed-in owner can read, save, or remove their saved products. Saved products are references to public active product documents; they do not copy product prices or catalogue data.
 
 ### `admins/{uid}`
 
@@ -59,14 +67,15 @@ Customers cannot create or edit these documents from the website. Admin status i
 - `storeName`, `slogan`, `currency`, `country`, `whatsappNumber`
 - `deliverySettings`: `{ deliveryFee, instructions }`
 - `availablePaymentMethods`: array of methods actually offered by the store
+- `socialLinks`: `{ whatsappUrl, tiktokUrl, wavePaymentUrl }` (optional HTTPS links)
 - `homepage`: announcement and promotional-banner configuration
 - `updatedAt`: server timestamp
 
-The project does not invent delivery fees, payment methods, phone numbers, or store policies. Configure only details confirmed by the business. Set `deliveryFee` to `0` only if delivery is genuinely free; leave it unset until a real fee is decided.
+The project does not invent delivery fees, payment methods, phone numbers, or store policies. Configure only details confirmed by the business. Set `deliveryFee` to `0` only if delivery is genuinely free; leave it unset until a real fee is decided. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered. Wave is shown at checkout but remains unavailable until a Wave link is entered and Wave is enabled in the payment-method list.
 
 ### `preorders/{preorderId}` (optional storefront feature)
 
-Pre-order requests are separate from regular orders and physical stock. They include `customerUid`, customer contact details, product and variant snapshots, quantity, price/total, expected arrival, status, and server timestamps. The callable functions enforce configured product pre-order limits and release reserved pre-order quantity if cancelled.
+Pre-order requests are separate from regular orders and physical stock. They include `customerUid`, customer contact details and delivery preference, product and variant snapshots, quantity, price/total, expected arrival, status, and server timestamps. Pre-orders are request-only and do not collect payment or reduce physical stock. The callable functions enforce configured product pre-order limits, return the existing request for a repeated submission ID, and release reserved pre-order quantity if cancelled.
 
 ## Security rules and access model
 
@@ -76,7 +85,7 @@ The deployable rules are in [`firestore.rules`](./firestore.rules). Publish thes
 firebase deploy --only firestore:rules
 ```
 
-Public visitors can query only active products and active categories; settings are publicly readable. Admins may read and write products/categories/settings. Users can read their own profile and edit only their profile fields. Customers can query only orders and pre-orders whose `customerUid` equals their Authentication UID. Admins can read all orders. Direct browser writes to orders, pre-orders, and administrator documents are denied; Cloud Functions use the Admin SDK after validating the caller and requested data.
+Public visitors can query only active products and active categories; settings are publicly readable. Admins may read and write products/categories/settings. Users can read their own profile and edit only their profile fields; saved product references are owner-only. Customers can query only orders and pre-orders whose `customerUid` equals their Authentication UID. Admins can read all orders. Direct browser writes to orders, pre-orders, and administrator documents are denied; Cloud Functions use the Admin SDK after validating the caller and requested data.
 
 ## Firebase Console and deployment checklist
 
@@ -98,7 +107,7 @@ Public visitors can query only active products and active categories; settings a
 
    Cloud Functions deployment may require a billing-enabled Firebase plan. The browser calls Functions in `us-central1`, as configured in `js/firebase.ts`.
 6. Configure Authentication authorized domains for the deployed site and enable Email/Password sign-in.
-7. Create the first admin as described below, then sign in and configure confirmed store settings before accepting orders.
+7. Create the first admin as described below, then sign in and configure confirmed store settings before accepting orders. The Categories tab includes an idempotent action to add T-Shirts, Pants, Underwear, Hoodies and Jumpers, Sweaters, Headwear, Shorts, Jeans, Shirts, and Crop Tops; adjust or remove them there.
 8. Run `npm run build` and deploy the contents of `dist/` to the chosen static host. For GitHub Pages, ensure the repository image files are committed at the paths entered in the dashboard.
 
 Do not deploy Storage rules or enable Firebase Storage for this site; it is not part of the image workflow.
@@ -141,8 +150,8 @@ Supported image extensions are AVIF, GIF, JPEG, PNG, and WebP. Do not enter exte
 
 ## Order and payment limitations
 
-Checkout requires Firebase Authentication and an available payment-method setting. Orders are requests, not payment confirmations. This project has no payment processor integration and does not collect money. The administrator must review customer details, product lines, price snapshots, delivery fee, and total before setting an order to Confirmed. Configure payment and delivery details through the admin dashboard only after the business has supplied them.
+Checkout requires Firebase Authentication, a delivery/pickup choice, and an available payment method for regular orders. Delivery addresses are requested only when delivery is selected; pickup orders have no delivery fee. Orders are requests, not payment confirmations. This project has no payment processor integration and does not collect money. The administrator must review customer details, fulfilment choice, product lines, price snapshots, delivery fee, and total before setting an order to Confirmed. Configure payment and delivery details through the admin dashboard only after the business has supplied them. Pre-orders are handled separately as request-only items; they do not have a normal buy-now option.
 
 ## Verification scope
 
-Run `npm run build` for the production build and `npm run test:firebase` for local emulator checks of rules, product CRUD/stock updates, order ownership, idempotency, confirmation, and cancellation. These emulator tests use a demo project ID and do not touch production. Actual storefront authentication/catalogue reads and deployed admin/order workflows still require the manual Firebase setup and deployment above. Until those are completed, the live project's existing rules may reject the app's reads and writes; the website reports those errors rather than granting broader access.
+Run `npm run build` for the production build and `npm run test:firebase` for local emulator checks of rules, product CRUD/stock updates, saved-product ownership, order ownership, pickup/delivery totals, idempotency, confirmation, and cancellation. These emulator tests use a demo project ID and do not touch production. Actual storefront authentication/catalogue reads and deployed admin/order workflows still require the manual Firebase setup and deployment above. Until those are completed, the live project's existing rules may reject the app's reads and writes; the website reports those errors rather than granting broader access.

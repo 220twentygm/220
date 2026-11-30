@@ -45,15 +45,18 @@ async function requireAdmin(uid) {
 }
 
 function validateCustomer(customer) {
+  const deliveryRequired = customer?.deliveryRequired !== false;
   const result = {
     name: String(customer?.name || "").trim().slice(0, 120),
     email: String(customer?.email || "").trim().slice(0, 254),
     phone: String(customer?.phone || "").trim().slice(0, 50),
     address: String(customer?.address || "").trim().slice(0, 1000),
-    note: String(customer?.note || "").trim().slice(0, 1000)
+    note: String(customer?.note || "").trim().slice(0, 1000),
+    deliveryRequired,
+    deliveryMethod: deliveryRequired ? "Delivery" : "Pickup"
   };
-  if (result.name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.email) || result.address.length < 5) {
-    throw new HttpsError("invalid-argument", "Provide a valid name, email and delivery address.");
+  if (result.name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.email) || (deliveryRequired && result.address.length < 5)) {
+    throw new HttpsError("invalid-argument", "Provide a valid name, email, and delivery address when delivery is selected.");
   }
   return result;
 }
@@ -76,6 +79,14 @@ function validateItems(items) {
     unique.add(key);
     return { productId, variantId, quantity };
   });
+}
+
+function isHttpsLink(value) {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" && Boolean(url.hostname) && !url.username && !url.password;
+  }
+  catch { return false; }
 }
 
 exports.createOrder = onCall(async request => {
@@ -106,8 +117,15 @@ exports.createOrder = onCall(async request => {
     if (!paymentMethods.includes(paymentMethod)) {
       throw new HttpsError("failed-precondition", "That payment method is no longer available. Refresh checkout and choose a configured method.");
     }
+    const paymentLinks = settings.socialLinks || {};
+    if (paymentMethod === "WhatsApp" && !isHttpsLink(paymentLinks.whatsappUrl)) {
+      throw new HttpsError("failed-precondition", "WhatsApp payment is not available until the store adds its account link.");
+    }
+    if (paymentMethod === "Wave" && !isHttpsLink(paymentLinks.wavePaymentUrl)) {
+      throw new HttpsError("failed-precondition", "Wave payment is not available until the store adds its payment link.");
+    }
     const configuredFee = settings.deliverySettings?.deliveryFee;
-    const deliveryFee = configuredFee == null ? null : Number(configuredFee);
+    const deliveryFee = !customer.deliveryRequired ? 0 : configuredFee == null ? null : Number(configuredFee);
     if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
       throw new HttpsError("failed-precondition", "The store delivery fee is invalid. Contact the store administrator.");
     }
@@ -122,6 +140,7 @@ exports.createOrder = onCall(async request => {
       if (!snapshot.exists) throw new HttpsError("failed-precondition", "A product in your bag is no longer available.");
       const product = snapshot.data();
       if (product.active !== true) throw new HttpsError("failed-precondition", `${product.name || "A product"} is unavailable.`);
+      if (product.preorderEnabled === true) throw new HttpsError("failed-precondition", `${product.name || "A product"} is accepting pre-order requests only.`);
       const currentProduct = updatedProducts.get(snapshot.id) || { ...product, variants: Array.isArray(product.variants) ? product.variants.map(item => ({ ...item })) : [] };
       const variants = currentProduct.variants;
       const variant = variants.find(item => item.id === requestLine.variantId);
@@ -154,6 +173,8 @@ exports.createOrder = onCall(async request => {
       customerEmail: customer.email,
       customerPhone: customer.phone,
       deliveryAddress: customer.address,
+      deliveryRequired: customer.deliveryRequired,
+      deliveryMethod: customer.deliveryMethod,
       customerNote: customer.note,
       products: lineItems,
       subtotal,
@@ -176,8 +197,19 @@ exports.createPreorder = onCall(async request => {
   const uid = requireUser(request);
   const customer = validateCustomer(request.data?.customer);
   const requested = validateItems(request.data?.items);
-  const preorderRefs = requested.map(() => db.collection("preorders").doc());
+  const requestId = String(request.data?.requestId || "");
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(requestId)) {
+    throw new HttpsError("invalid-argument", "A valid pre-order submission ID is required.");
+  }
+  const preorderRefs = requested.map((_, index) => db.doc(`preorders/${uid}_${requestId}_${index}`));
   const result = await db.runTransaction(async transaction => {
+    const existing = await Promise.all(preorderRefs.map(ref => transaction.get(ref)));
+    if (existing.some(snapshot => snapshot.exists)) {
+      if (existing.some(snapshot => !snapshot.exists || snapshot.data().customerUid !== uid)) {
+        throw new HttpsError("already-exists", "That pre-order submission ID has already been used.");
+      }
+      return { requests: existing.map(snapshot => ({ requestNumber: snapshot.data().requestNumber, total: snapshot.data().total })) };
+    }
     const productRefs = requested.map(item => db.doc(`products/${item.productId}`));
     const snapshots = await Promise.all(productRefs.map(ref => transaction.get(ref)));
     const lines = [];
@@ -253,11 +285,16 @@ exports.setOrderStatus = onCall(async request => {
     }
     let deliveryFee = order.deliveryFee;
     if (status === "Confirmed" && previousStatus === "Pending") {
-      const settingsSnapshot = await transaction.get(db.doc("settings/store"));
-      const settings = settingsSnapshot.exists ? settingsSnapshot.data() : {};
-      deliveryFee = settings.deliverySettings?.deliveryFee;
-      if (deliveryFee == null || !Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0) {
-        throw new HttpsError("failed-precondition", "Configure a valid delivery fee in Store Settings before confirming this order. Use 0 only if delivery is free.");
+      const pickup = order.deliveryRequired === false || order.deliveryMethod === "Pickup";
+      if (pickup) {
+        deliveryFee = 0;
+      } else {
+        const settingsSnapshot = await transaction.get(db.doc("settings/store"));
+        const settings = settingsSnapshot.exists ? settingsSnapshot.data() : {};
+        deliveryFee = settings.deliverySettings?.deliveryFee;
+        if (deliveryFee == null || !Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0) {
+          throw new HttpsError("failed-precondition", "Configure a valid delivery fee in Store Settings before confirming a delivery order. Use 0 only if delivery is free.");
+        }
       }
       if (!inventoryWasCommitted) {
         const items = order.products || order.items || [];

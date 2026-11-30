@@ -1,5 +1,5 @@
 import { firebaseReady } from "./firebase.ts";
-import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, updateCustomerProfile, watchCustomerProfile } from "./auth.js";
+import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
@@ -11,7 +11,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerPreordersReady: false, customerOrdersError: "", customerPreordersError: "", adminLoads: { products: false, categories: false, orders: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerPreordersReady: false, customerOrdersError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, categories: false, orders: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
 const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -24,6 +24,19 @@ const imageFor = product => imageUrl(product?.images?.find(Boolean));
 const safeLink = value => {
   const link = String(value || "").trim();
   return /^(https?:\/\/|#|\/|\.\/|\.\.\/)/i.test(link) ? link : "";
+};
+const secureExternalLink = value => {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : "";
+  } catch { return ""; }
+};
+const whatsappMessageLink = message => {
+  const link = secureExternalLink(state.settings.store?.socialLinks?.whatsappUrl);
+  if (!link) return "";
+  const url = new URL(link);
+  url.searchParams.set("text", message);
+  return url.href;
 };
 const productUrl = id => `#product/${encodeURIComponent(id)}`;
 const path = () => location.hash.replace(/^#/, "") || "home";
@@ -82,7 +95,7 @@ function renderCatalogLoading(route) {
     app.innerHTML = `<section class="product-detail loading-content" role="status" aria-label="Loading product details" aria-busy="true"><div class="detail-skeleton-gallery skeleton-shimmer"></div><div class="detail-skeleton-copy"><span class="detail-skeleton-line short skeleton-shimmer"></span><span class="detail-skeleton-line medium skeleton-shimmer"></span><span class="detail-skeleton-line short skeleton-shimmer"></span><span class="detail-skeleton-line long skeleton-shimmer"></span><span class="detail-skeleton-line long skeleton-shimmer"></span><span class="detail-skeleton-choice skeleton-shimmer"></span><span class="detail-skeleton-choice skeleton-shimmer"></span></div></section>`;
     return;
   }
-  if (routePath === "shop") {
+  if (routePath === "shop" || routePath === "preorders") {
     app.innerHTML = `<section class="page-shell catalog-loading" role="status" aria-live="polite" aria-busy="true">${progress}<div class="catalog-skeleton-heading"><span class="skeleton-shimmer"></span><span class="skeleton-shimmer"></span></div>${productSkeletonCards(8)}</section>`;
     return;
   }
@@ -95,7 +108,7 @@ function renderCatalogError() {
 
 function isStorefrontRoute(route) {
   const routePath = route.split("?")[0];
-  return routePath === "home" || routePath === "shop" || routePath.startsWith("product/") || routePath.startsWith("preorder/");
+  return routePath === "home" || routePath === "shop" || routePath === "preorders" || routePath.startsWith("product/") || routePath.startsWith("preorder/");
 }
 
 function renderCatalogGate(route) {
@@ -121,11 +134,24 @@ function renderImage(src, alt, classes = "") {
 }
 
 function card(product) {
-  const flag = product.newArrival ? "New arrival" : product.featured ? "Featured" : stockTotal(product) === 0 ? "Sold out" : "";
+  const flag = product.preorderEnabled ? preorderRemaining(product) > 0 ? "Pre-order" : "Pre-orders closed" : product.newArrival ? "New arrival" : product.featured ? "Featured" : stockTotal(product) === 0 ? "Sold out" : "";
   return `<article class="product-card" tabindex="0" role="link" data-product="${escapeHtml(product.id)}">
     <div class="product-image-wrap">${renderImage(imageFor(product), product.name, "product-image")}${flag ? `<span class="product-tag">${escapeHtml(flag)}</span>` : ""}</div>
     <div class="product-card-info"><div><div class="product-card-name">${escapeHtml(product.name)}</div><div class="product-subline">${escapeHtml(categoryName(product.categoryId))}</div></div><div class="product-card-price">${money(product.price)}</div></div>
   </article>`;
+}
+
+function renderSocialLinks() {
+  const root = document.querySelector("#social-links");
+  if (!root) return;
+  const links = [
+    { label: "Instagram", url: "https://www.instagram.com/2twenty.gm?utm_source=qr&bqrl=cnNtbnZhc2ZrZnVh" },
+    { label: "WhatsApp", url: secureExternalLink(state.settings.store?.socialLinks?.whatsappUrl) },
+    { label: "TikTok", url: secureExternalLink(state.settings.store?.socialLinks?.tiktokUrl) }
+  ];
+  root.innerHTML = links.map(item => item.url
+    ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${item.label}<span aria-hidden="true"> ↗</span></a>`
+    : `<button class="social-link-disabled" type="button" disabled>${item.label}<small>Coming soon</small></button>`).join("");
 }
 
 function collectionSection(title, kicker, products, linkText = "Shop all") {
@@ -138,14 +164,14 @@ function home() {
   const products = activeProducts();
   const arrivals = products.filter(item => item.newArrival).slice(0, 4);
   const featured = products.filter(item => item.featured).slice(0, 4);
-  const categories = sortCategories(state.categories).slice(0, 8);
+  const categories = sortCategories(state.categories);
   const store = state.settings.store || {};
   const announcement = store.homepage?.announcement || `${store.storeName || "Two Twenty"} — ${store.slogan || "DIALED IN."}`;
   document.querySelector("#announcement").textContent = announcement;
   app.innerHTML = `${!firebaseReady ? `<div class="store-notice"><strong>Store setup needed.</strong> Connect your Firebase web app in <code>firebase-config.ts</code> to load real products, categories, stock and settings. No sample inventory is shown.</div>` : state.catalogError ? `<div class="store-notice"><strong>Catalogue unavailable.</strong> ${escapeHtml(state.catalogError)} Check your Firebase configuration and Firestore access.</div>` : ""}
     <section class="hero">
-      <img class="hero-image async-image" src="https://images.unsplash.com/photo-1523398002811-999ca8dec234?auto=format&fit=crop&w=2200&q=85" alt="Contemporary streetwear editorial" fetchpriority="high" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">
-      <div class="hero-content"><span class="eyebrow">220 — The Gambia</span><h1>Rooted here.<br>Going everywhere.</h1><p>Contemporary style with a point of view. Discover Two Twenty.</p><a class="button button-light" href="#shop">Shop now <span aria-hidden="true">↗</span></a></div>
+      <img class="hero-image async-image" src="https://images.unsplash.com/photo-1763328719057-ff6b03c816d0?auto=format&fit=crop&w=2200&q=85" alt="A woman and two men wearing contemporary layered outfits together" fetchpriority="high" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">
+      <div class="hero-content"><span class="eyebrow">220 — The Gambia</span><h1>Made for every style.<br>Rooted here.</h1><p>Unisex essentials, designed to move with you — whoever you are.</p><a class="button button-light" href="#shop">Shop now <span aria-hidden="true">↗</span></a></div>
     </section>
     ${collectionSection("New arrivals", "Just landed", arrivals, "View all")}
     ${store.homepage?.bannerEnabled ? `<section class="brand-banner"><div><p class="section-kicker">${escapeHtml(store.homepage.bannerEyebrow || store.slogan || "DIALED IN.")}</p><h2>${escapeHtml(store.homepage.bannerTitle || "")}</h2><p>${escapeHtml(store.homepage.bannerBody || "")}</p></div>${safeLink(store.homepage.bannerLink) ? `<a class="button button-outline" href="${escapeHtml(safeLink(store.homepage.bannerLink))}">${escapeHtml(store.homepage.bannerCta || "Explore")}</a>` : ""}</section>` : ""}
@@ -153,7 +179,7 @@ function home() {
     <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by category</h2></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
       ${categories.length ? `<div class="category-grid">${categories.map(item => `<a class="category-tile" href="#shop?category=${encodeURIComponent(item.id)}">${item.image ? renderImage(imageUrl(item.image), item.name) : ""}<span>${escapeHtml(item.name)}</span></a>`).join("")}</div>` : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
     </section>
-    <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Our number. Our point of view.</h2><p>Two Twenty is rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
+    <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Wear it your way.</h2><p>One unisex collection. Every style. Rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
 }
 
 function getShopFilters() {
@@ -189,7 +215,7 @@ function shop() {
   const colors = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.color).filter(Boolean)))].sort();
   app.innerHTML = `<section class="page-shell">
     ${!firebaseReady ? `<div class="store-notice"><strong>Catalogue not connected.</strong> Add your Firebase web app configuration to <code>firebase-config.ts</code> to browse real products.</div>` : state.catalogError ? `<div class="store-notice"><strong>Could not load the catalogue.</strong> ${escapeHtml(state.catalogError)}</div>` : ""}
-    <div class="page-heading"><div><p class="section-kicker">220 / Shop</p><h1>All pieces</h1></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
+    <div class="page-heading"><div><p class="section-kicker">220 / Unisex collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
       <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
       <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${state.categories.map(item => `<option value="${escapeHtml(item.id)}" ${filter.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select>
@@ -226,19 +252,22 @@ function productPage(id) {
   const chosen = variants.find(item => item.size === state.selectedSize && item.color === state.selectedColor);
   const images = product.images?.length ? product.images : [fallbackImage];
   const available = chosen && chosen.stock > 0;
-  const preorder = !available && chosen && product.preorderEnabled === true && preorderRemaining(product) > 0;
-  const maxQuantity = available ? Number(chosen.stock) : preorder ? preorderRemaining(product) : 1;
+  const requestOnly = product.preorderEnabled === true;
+  const preorder = requestOnly && chosen && preorderRemaining(product) > 0;
+  const maxQuantity = requestOnly ? preorder ? preorderRemaining(product) : 1 : available ? Number(chosen.stock) : 1;
   state.selectedQuantity = Math.max(1, Math.min(Number(state.selectedQuantity || 1), maxQuantity));
   const image = state.selectedImage && images.includes(state.selectedImage) ? state.selectedImage : images[0];
+  const preorderContactLink = requestOnly ? whatsappMessageLink(`Hello Two Twenty, I am interested in pre-ordering ${product.name} (${state.selectedSize} / ${state.selectedColor}).`) : "";
   app.innerHTML = `<div class="product-detail">
     <div><div class="gallery-main">${renderImage(imageUrl(image), product.name)}</div><div class="gallery-thumbs">${images.map((src, index) => `<img class="gallery-thumb async-image ${image === src ? "active" : ""}" data-image="${escapeHtml(src)}" src="${escapeHtml(imageUrl(src))}" alt="${escapeHtml(product.name)} image ${index + 1}" loading="lazy" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">`).join("")}</div></div>
-    <section class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}${product.condition ? ` · ${escapeHtml(product.condition)}` : ""}</p><h1>${escapeHtml(product.name)}</h1><div class="detail-price">${money(product.price)}</div>
+    <section class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")} · Unisex</p><h1>${escapeHtml(product.name)}</h1><div class="detail-price">${money(product.price)}</div>
     <p class="detail-description">${escapeHtml(product.description || "")}</p>${product.details ? `<p class="detail-description">${escapeHtml(product.details)}</p>` : ""}
     <label class="choice-label">Size</label><div class="choice-row">${sizes.map(size => `<button class="choice-button ${state.selectedSize === size ? "selected" : ""}" data-size="${escapeHtml(size)}">${escapeHtml(size)}</button>`).join("")}</div>
     <label class="choice-label">Colour</label><div class="choice-row">${colors.map(color => `<button class="choice-button ${state.selectedColor === color ? "selected" : ""}" data-color="${escapeHtml(color)}">${escapeHtml(color)}</button>`).join("")}</div>
-    <div class="stock-note">${chosen ? available ? `${chosen.stock} available` : preorder ? "Unavailable now · Pre-order available" : "Sold out in this size and colour" : "This size and colour combination is not offered."}</div>
-    <label class="choice-label" for="product-quantity">Quantity</label><div class="quantity-control"><button data-quantity="-1" aria-label="Decrease quantity">−</button><span id="product-quantity">${state.selectedQuantity || 1}</span><button data-quantity="1" aria-label="Increase quantity" ${!available && !preorder ? "disabled" : ""}>+</button></div>
-    <div class="detail-actions">${available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy now</button>` : preorder ? `<button class="button" data-action="preorder">Pre-order</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
+    <div class="stock-note">${chosen ? requestOnly ? preorder ? "Pre-order request · no payment taken online" : "Pre-orders are currently closed" : available ? `${chosen.stock} available` : "Sold out in this size and colour" : "This size and colour combination is not offered."}</div>
+    <label class="choice-label" for="product-quantity">Quantity</label><div class="quantity-control"><button data-quantity="-1" aria-label="Decrease quantity">−</button><span id="product-quantity">${state.selectedQuantity || 1}</span><button data-quantity="1" aria-label="Increase quantity" ${requestOnly ? !preorder : !available ? "disabled" : ""}>+</button></div>
+    <div class="detail-actions">${requestOnly ? preorder ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="preorder">Pre-order</button>` : `<button class="button" disabled>Pre-orders closed</button>` : available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy now</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
+    ${requestOnly ? `<div class="preorder-quick-links">${preorderContactLink ? `<a class="text-link" href="${escapeHtml(preorderContactLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div>` : `<button class="remove-link save-product-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button>`}
     ${preorder && product.expectedArrival ? `<p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival)}</p>` : ""}
     <p class="stock-note">SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
     </section></div>`;
@@ -254,7 +283,7 @@ function preorderPage(id) {
     return;
   }
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
-  const variant = product.variants?.find(item => item.id === params.get("variant")) || productChoiceVariant();
+  const variant = product.variants?.find(item => item.id === params.get("variant")) || product.variants?.find(item => item.id === state.selectedVariant) || product.variants?.[0];
   const quantity = Number(params.get("quantity") || state.selectedQuantity || 1);
   if (!variant || product.preorderEnabled !== true || preorderRemaining(product) < quantity) {
     app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Pre-order unavailable.</h2><p>This product or size and colour selection is no longer accepting pre-orders.</p><a class="button button-outline" href="${productUrl(product.id)}">Return to product</a></div></section>`;
@@ -265,8 +294,14 @@ function preorderPage(id) {
   state.selectedSize = variant.size;
   state.selectedColor = variant.color;
   state.selectedQuantity = quantity;
-  app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">220 / Order ahead</p><h1>Pre-order request</h1></div><span class="status-pill">Pre-order · not in stock</span></div>
-    <div class="product-detail" style="padding-left:0;padding-right:0"><div class="gallery-main">${renderImage(imageFor(product), product.name)}</div><div class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}</p><h2>${escapeHtml(product.name)}</h2><div class="detail-price">${money(product.price)}</div><p class="detail-description">This is a pre-order request and is separate from available physical stock. Submitting does not collect or confirm payment.</p><p class="stock-note">Size: ${escapeHtml(variant.size)} · Colour: ${escapeHtml(variant.color)} · Quantity: ${quantity}</p><p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival || "Not provided")}</p><button class="button" data-action="confirm-preorder">Add pre-order to bag</button></div></div></section>`;
+  const whatsappLink = whatsappMessageLink(`Hello Two Twenty, I am interested in pre-ordering ${product.name} (${variant.size} / ${variant.color}), quantity ${quantity}.`);
+  app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">220 / Order ahead</p><h1>Pre-order request</h1></div><span class="status-pill">Pre-order · request only</span></div>
+    <div class="product-detail" style="padding-left:0;padding-right:0"><div class="gallery-main">${renderImage(imageFor(product), product.name)}</div><div class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")} · Unisex</p><h2>${escapeHtml(product.name)}</h2><div class="detail-price">${money(product.price)}</div><p class="detail-description">This is a pre-order request and is separate from available physical stock. Submitting does not collect or confirm payment.</p><p class="stock-note">Size: ${escapeHtml(variant.size)} · Colour: ${escapeHtml(variant.color)} · Quantity: ${quantity}</p><p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival || "Not provided")}</p><button class="button" data-action="confirm-preorder">Add pre-order to bag</button><div class="preorder-quick-links">${whatsappLink ? `<a class="text-link" href="${escapeHtml(whatsappLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div></div></div></section>`;
+}
+
+function preordersPage() {
+  const products = activeProducts().filter(product => product.preorderEnabled === true && preorderRemaining(product) > 0);
+  app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">220 / Order ahead</p><h1>Pre-orders</h1><p class="page-description">Request upcoming pieces before they arrive. No payment is taken online.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : `<div class="empty-state"><h2>No pre-orders are open right now.</h2><p>Check back soon for upcoming Two Twenty pieces.</p><a class="button button-outline" href="#shop">Shop available pieces</a></div>`}</section>`;
 }
 
 function productChoiceVariant() {
@@ -278,13 +313,10 @@ function cartDrawer() {
   const items = getItems();
   const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
   const hasPreorders = items.some(item => item.preorder);
-  const configuredDeliveryFee = state.settings.store?.deliverySettings?.deliveryFee;
-  const deliveryFee = !hasPreorders && configuredDeliveryFee != null ? Number(configuredDeliveryFee) : null;
-  const total = deliveryFee === null ? null : subtotal + deliveryFee;
   overlay.innerHTML = `<div class="drawer-backdrop" data-action="close-overlay"><aside class="drawer" role="dialog" aria-modal="true" aria-label="Shopping bag" data-stop>
     <div class="drawer-header"><h2>Your bag <span class="cart-count-inline">(${getCount()})</span></h2><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
     ${items.length ? items.map(item => { const currentProduct = productById(item.productId); const currentPrice = Number(currentProduct?.price ?? item.price); const variants = currentProduct?.variants || []; return `<div class="cart-row" data-cart-key="${escapeHtml(cartItemKey(item))}">${renderImage(currentProduct ? imageFor(currentProduct) : item.image, item.name)}<div><h3>${escapeHtml(item.name)}</h3><div class="cart-meta">${item.preorder ? "Pre-order · " : ""}${money(currentPrice)} each</div><div style="display:flex;gap:5px;margin:8px 0"><select class="select cart-variant-select" data-cart-variant="${escapeHtml(cartItemKey(item))}" aria-label="Size and colour">${variants.map(variant => `<option value="${escapeHtml(variant.id)}" ${variant.id === item.variantId ? "selected" : ""}>${escapeHtml(variant.size)} · ${escapeHtml(variant.color)}${!item.preorder && !variant.stock ? " · Sold out" : ""}</option>`).join("")}</select></div><div class="quantity-control"><button data-cart-qty="-1" aria-label="Decrease">−</button><span>${item.quantity}</span><button data-cart-qty="1" aria-label="Increase">+</button></div><br><button class="remove-link" data-action="remove-cart">Remove</button></div><strong>${money(currentPrice * item.quantity)}</strong></div>`; }).join("") : `<div class="empty-state" style="margin-top:24px"><h3>Your bag is taking a breather.</h3><p>Explore the collection and add something you love.</p><button class="button button-outline" data-action="continue-shopping">Continue shopping</button></div>`}
-    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>Subtotal</span><strong>${money(subtotal)}</strong></div>${deliveryFee !== null ? `<div class="cart-total"><span>Configured delivery fee</span><strong>${money(deliveryFee)}</strong></div>` : ""}<div class="cart-total"><span>Total</span><strong>${total === null ? "To be confirmed" : money(total)}</strong></div><p class="cart-disclaimer">Delivery and payment details are confirmed at checkout. No payment is collected on this website.</p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
+    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>${hasPreorders ? "Pre-order request value" : "Subtotal"}</span><strong>${money(subtotal)}</strong></div><div class="cart-total"><span>${hasPreorders ? "Payment" : "Delivery / pickup"}</span><strong>${hasPreorders ? "Not collected online" : "Choose at checkout"}</strong></div><p class="cart-disclaimer">${hasPreorders ? "Pre-orders are requests only. No payment is taken online." : "Choose delivery or pickup at checkout. Delivery fees are added only when delivery is selected."}</p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
 }
 
 function authModal(mode = "signin") {
@@ -298,7 +330,7 @@ function authModal(mode = "signin") {
     <div class="modal-title"><div><p class="section-kicker">Two Twenty account</p><h2 id="account-title">${mode === "reset" ? "Reset password" : isRegister ? "Create your account" : "Welcome back"}</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
     <form id="auth-form"><div class="form-grid">${isRegister ? `<label class="form-field full">Full name<input class="field" name="name" autocomplete="name" required></label><label class="form-field full">Phone (optional)<input class="field" name="phone" type="tel" autocomplete="tel"></label>` : ""}
       <label class="form-field full">Email address<input class="field" name="email" type="email" autocomplete="email" required></label>
-      ${mode !== "reset" ? `<label class="form-field full">Password<input class="field" name="password" type="password" minlength="6" autocomplete="${isRegister ? "new-password" : "current-password"}" required></label>` : ""}
+      ${mode !== "reset" ? `<label class="form-field full">Password<span class="password-field"><input class="field" name="password" type="password" minlength="6" autocomplete="${isRegister ? "new-password" : "current-password"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-pressed="false">Show</button></span></label>` : ""}
     </div><div class="form-actions"><button class="button" type="submit">${mode === "reset" ? "Send reset link" : isRegister ? "Create account" : "Sign in"}</button></div></form>
     ${mode === "signin" ? `<p class="modal-footnote"><button class="remove-link" data-action="forgot-password">Forgot password?</button><br>New here? <button class="remove-link" data-action="switch-register">Create an account</button></p>` : mode === "register" ? `<p class="modal-footnote">Already have an account? <button class="remove-link" data-action="switch-signin">Sign in</button></p>` : `<p class="modal-footnote">Remembered it? <button class="remove-link" data-action="switch-signin">Back to sign in</button></p>`}
     </section></div>`;
@@ -312,8 +344,10 @@ function accountPage() {
     <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
     <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
     ${state.auth.isAdmin ? `<p><a href="#admin" class="text-link" data-action="close-overlay">Open admin dashboard ↗</a></p>` : ""}
+    <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
     <div id="account-orders"></div></section></div>`;
   renderCustomerProfile();
+  renderSavedProducts();
   state.orderUnsubscribe?.();
   state.preorderUnsubscribe?.();
   state.customerOrders = [];
@@ -346,6 +380,23 @@ function accountPage() {
     showError(error);
     renderCustomerOrders();
   });
+}
+
+function renderSavedProducts() {
+  const root = document.querySelector("#saved-products");
+  if (!root) return;
+  if (!state.savedProductsReady) {
+    root.innerHTML = `<div class="saved-products-loading" role="status" aria-label="Loading saved pieces" aria-busy="true"><span class="skeleton-admin-field skeleton-shimmer"></span></div>`;
+    return;
+  }
+  if (state.savedProductsError) {
+    root.innerHTML = `<p class="modal-footnote">${escapeHtml(state.savedProductsError)}</p>`;
+    return;
+  }
+  const products = state.savedProductIds.map(productById).filter(product => product?.active === true);
+  root.innerHTML = products.length
+    ? `<div class="saved-products-list">${products.map(product => `<article class="saved-product-row">${renderImage(imageFor(product), product.name)}<div><strong>${escapeHtml(product.name)}</strong><p>${money(product.price)}</p><button class="remove-link" data-action="open-saved-product" data-product-id="${escapeHtml(product.id)}">View piece</button></div><button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">Remove</button></article>`).join("")}</div>`
+    : `<p class="modal-footnote">You have no saved pieces yet. Save a piece from its product page to find it here.</p>`;
 }
 
 function renderCustomerProfile() {
@@ -387,6 +438,31 @@ function startCustomerProfileWatch(uid) {
   });
 }
 
+function startSavedProductsWatch(uid) {
+  state.stopSavedProducts?.();
+  state.stopSavedProducts = null;
+  state.savedProductIds = [];
+  state.savedProductsReady = false;
+  state.savedProductsError = "";
+  if (!firebaseReady) {
+    state.savedProductsReady = true;
+    return;
+  }
+  state.stopSavedProducts = watchSavedProducts(uid, ids => {
+    state.savedProductIds = ids;
+    state.savedProductsReady = true;
+    state.savedProductsError = "";
+    renderSavedProducts();
+    if (/^(product|preorder)\//.test(state.route.split("?")[0])) renderState();
+  }, error => {
+    state.stopSavedProducts = null;
+    state.savedProductsReady = true;
+    state.savedProductsError = errorMessageForUser(error);
+    showError(error);
+    renderSavedProducts();
+  });
+}
+
 function renderCustomerOrders() {
   const root = document.querySelector("#account-orders");
   if (!root) return;
@@ -409,34 +485,44 @@ function renderCustomerOrders() {
 function orderCard(order) {
   const items = order.products || order.items || [];
   const products = items.map(item => `${escapeHtml(item.productName || item.name)} (${escapeHtml(item.selectedSize || item.size)} / ${escapeHtml(item.selectedColor || item.color)}) × ${item.quantity}`).join("<br>");
-  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>${products}</p></article>`;
+  const fulfilment = order.deliveryRequired === false || order.deliveryMethod === "Pickup" ? "Pickup" : `Delivery${order.deliveryAddress ? ` · ${escapeHtml(order.deliveryAddress)}` : ""}`;
+  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>${fulfilment}<br>${products}</p></article>`;
 }
 
 function checkoutModal() {
   const items = getItems();
   const preorders = items.some(item => item.preorder);
-  const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
   if (!state.auth.user) {
     overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Sign in to continue</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Orders are linked to your customer account so you can follow their status.</p><button class="button" data-action="open-signin">Sign in / create account</button></section></div>`;
     return;
   }
   const settings = state.settings.store || {};
-  const configuredDeliveryFee = settings.deliverySettings?.deliveryFee;
-  const deliveryFee = !preorders && configuredDeliveryFee != null ? Number(configuredDeliveryFee) : null;
-  const total = deliveryFee === null ? null : subtotal + deliveryFee;
+  const configuredMethods = Array.isArray(settings.availablePaymentMethods) ? settings.availablePaymentMethods : [];
+  const methods = [...new Set(["WhatsApp", "Wave", ...configuredMethods])];
+  const links = settings.socialLinks || {};
+  const methodEnabled = method => configuredMethods.includes(method)
+    && (method === "WhatsApp" ? Boolean(secureExternalLink(links.whatsappUrl)) : method === "Wave" ? Boolean(secureExternalLink(links.wavePaymentUrl)) : true);
+  const canPay = methods.some(methodEnabled);
+  const paymentOptions = methods.map(method => {
+    const url = method === "WhatsApp" ? secureExternalLink(links.whatsappUrl) : method === "Wave" ? secureExternalLink(links.wavePaymentUrl) : "";
+    const enabled = methodEnabled(method);
+    const note = method === "Wave" && !url ? "Coming soon" : method === "WhatsApp" && !url ? "Link needed" : !enabled ? "Not enabled" : "";
+    return `<label class="payment-option ${enabled ? "" : "is-unavailable"}"><input type="radio" name="paymentMethod" value="${escapeHtml(method)}" ${enabled ? "required" : "disabled"}><span>${escapeHtml(method)}</span>${note ? `<small>${note}</small>` : ""}</label>`;
+  }).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title" data-stop>
-    <div class="modal-title"><div><p class="section-kicker">${preorders ? "Pre-order request" : "Order request"}</p><h2 id="checkout-title">Delivery details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <div class="modal-title"><div><p class="section-kicker">${preorders ? "Pre-order request" : "Order request"}</p><h2 id="checkout-title">Your details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <div class="store-notice">Submitting this form records an order request only. It does not collect payment or confirm payment success.</div>
-    ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm arrangements separately.</p>` : settings.availablePaymentMethods?.length ? `<p class="modal-footnote">Configured payment methods: ${settings.availablePaymentMethods.map(escapeHtml).join(", ")}</p>` : `<div class="store-notice">Checkout is unavailable until an administrator configures a payment method in Store Settings.</div>`}
+    ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm fulfilment arrangements separately.</p>` : !canPay ? `<p class="modal-footnote">Payment is not ready yet. WhatsApp or Wave must be enabled in Store Settings with a valid account link.</p>` : ""}
     ${settings.deliverySettings?.instructions ? `<p class="modal-footnote">${escapeHtml(settings.deliverySettings.instructions)}</p>` : ""}
-    <form id="checkout-form"><div class="form-grid">
+    <form id="checkout-form" data-preorder="${preorders}"><div class="form-grid">
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
       <label class="form-field">Contact email<input class="field" type="email" name="email" required value="${escapeHtml(state.auth.user.email || "")}"></label>
       <label class="form-field">Phone<input class="field" name="phone" type="tel" required value="${escapeHtml(state.customerProfile?.phone || "")}"></label>
-      <label class="form-field full">Delivery address / collection details<textarea class="textarea" name="address" required></textarea></label>
+      <fieldset class="form-field full fulfilment-field"><legend>Do you need delivery?</legend><div class="fulfilment-options"><label class="payment-option"><input type="radio" name="deliveryRequired" value="yes" required><span>Yes, deliver to me</span></label><label class="payment-option"><input type="radio" name="deliveryRequired" value="no" required><span>No, I will pick up</span></label></div></fieldset>
+      <div class="form-field full" data-delivery-address hidden><label class="form-field">Delivery address<textarea class="textarea" name="address" autocomplete="street-address"></textarea></label><p class="modal-footnote" data-delivery-fee-note></p></div>
+      ${!preorders ? `<div class="form-field full"><span class="choice-label">Payment method</span><div class="payment-options">${paymentOptions}</div></div>` : ""}
       <label class="form-field full">Order note (optional)<textarea class="textarea" name="note"></textarea></label>
-      ${!preorders ? `<label class="form-field full">Payment method<select class="select" name="paymentMethod" required ${settings.availablePaymentMethods?.length ? "" : "disabled"}><option value="">Choose a configured method</option>${(settings.availablePaymentMethods || []).map(value => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("")}</select></label>` : ""}
-    </div>${deliveryFee !== null ? `<div class="cart-total"><span>Configured delivery fee</span><strong>${money(deliveryFee)}</strong></div>` : ""}<div class="cart-total"><span>${preorders ? "Pre-order subtotal" : "Order total"}</span><strong>${total === null ? "To be confirmed" : money(total)}</strong></div><p class="cart-disclaimer">${preorders ? "Delivery arrangements for pre-orders will be confirmed by the store." : deliveryFee === null ? "The order will remain Pending until an administrator reviews it and configures the delivery fee. Product prices and totals are server-calculated and must be verified before confirmation." : "The order will be Pending for administrator review. Product prices and totals are verified server-side."} No payment is collected here.</p><div class="form-actions"><button class="button" type="submit" ${!preorders && !settings.availablePaymentMethods?.length ? "disabled" : ""}>Submit ${preorders ? "pre-order request" : "order request"}</button></div></form>
+    </div><div class="checkout-summary" data-checkout-summary>${preorders ? "Pre-order request only. No payment is collected online." : "Choose delivery or pickup to calculate your order total."}</div><p class="cart-disclaimer">${preorders ? "The store will confirm delivery arrangements separately." : "The order will remain Pending for administrator review. Product prices and totals are verified server-side. Delivery fee is included only when delivery is selected."} No payment is collected here.</p><div class="form-actions"><button class="button" type="submit" ${!preorders && !canPay ? "disabled" : ""}>Submit ${preorders ? "pre-order request" : "order request"}</button></div></form>
   </section></div>`;
 }
 
@@ -516,35 +602,36 @@ function renderAdminTab() {
     return;
   }
   if (state.adminTab === "categories") {
-    root.innerHTML = `<div class="admin-toolbar"><h2>Store categories</h2><button class="button button-small" data-action="new-category">Add category</button></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Description</th><th>Display order</th><th>Status</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.active === false ? "Inactive" : "Active"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
+    root.innerHTML = `<div class="admin-toolbar"><h2>Store categories</h2><div class="admin-toolbar-actions"><button class="button button-outline button-small" data-action="seed-categories">Add requested categories</button><button class="button button-small" data-action="new-category">Add category</button></div></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Description</th><th>Display order</th><th>Status</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.active === false ? "Inactive" : "Active"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
     return;
   }
   if (state.adminTab === "orders") {
-    root.innerHTML = `<div class="admin-toolbar"><h2>Customer orders</h2></div>${orders.length ? `<div class="admin-config-notice">Order prices are server-calculated snapshots. Review product lines and customer details before confirming. Orders with no saved delivery fee cannot be confirmed until a fee is configured in Store Settings.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Delivery address</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${orders.sort((a,b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)).map(order => `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}</td><td>${escapeHtml(order.customerName || order.customer?.name || "")}<br>${escapeHtml(order.customerEmail || order.customer?.email || "")}<br>${escapeHtml(order.customerPhone || order.customer?.phone || "")}</td><td>${escapeHtml(order.deliveryAddress || order.customer?.address || "")}</td><td>${(order.products || order.items || []).map(item => `${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}`).join("<br>")}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Orders placed by customers will appear here.</p></div>`}`;
+    root.innerHTML = `<div class="admin-toolbar"><h2>Customer orders</h2></div>${orders.length ? `<div class="admin-config-notice">Order prices are server-calculated snapshots. Review product lines and customer details before confirming. Delivery fees are required only for delivery orders.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Fulfilment</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${orders.sort((a,b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)).map(order => `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}</td><td>${escapeHtml(order.customerName || order.customer?.name || "")}<br>${escapeHtml(order.customerEmail || order.customer?.email || "")}<br>${escapeHtml(order.customerPhone || order.customer?.phone || "")}</td><td>${order.deliveryRequired === false || order.deliveryMethod === "Pickup" ? "Pickup" : `Delivery<br>${escapeHtml(order.deliveryAddress || order.customer?.address || "")}`}</td><td>${(order.products || order.items || []).map(item => `${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}`).join("<br>")}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Orders placed by customers will appear here.</p></div>`}`;
     return;
   }
   if (state.adminTab === "preorders") {
-    root.innerHTML = `<div class="admin-toolbar"><h2>Pre-order requests</h2></div>${state.preorders.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Request</th><th>Customer</th><th>Product / variant</th><th>Qty</th><th>Total</th><th>Arrival</th><th>Status</th></tr></thead><tbody>${state.preorders.map(order => `<tr><td>${escapeHtml(order.requestNumber || order.id)}</td><td>${escapeHtml(order.customer?.name || "")}<br>${escapeHtml(order.customer?.email || "")}</td><td>${escapeHtml(order.productName)} · ${escapeHtml(order.size)} / ${escapeHtml(order.color)}</td><td>${order.quantity}</td><td>${money(order.total)}</td><td>${escapeHtml(order.expectedArrival || "Not set")}</td><td><select class="select preorder-status" data-preorder-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Pre-order requests will appear here.</p></div>`}`;
+    root.innerHTML = `<div class="admin-toolbar"><h2>Pre-order requests</h2></div>${state.preorders.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Request</th><th>Customer / contact</th><th>Product / variant</th><th>Qty</th><th>Total</th><th>Arrival</th><th>Status</th></tr></thead><tbody>${state.preorders.map(order => `<tr><td>${escapeHtml(order.requestNumber || order.id)}</td><td>${escapeHtml(order.customer?.name || "")}<br>${escapeHtml(order.customer?.email || "")}<br>${escapeHtml(order.customer?.phone || "")}<br>${order.customer?.deliveryRequired === false ? "Pickup" : `Delivery${order.customer?.address ? ` · ${escapeHtml(order.customer.address)}` : ""}`}</td><td>${escapeHtml(order.productName)} · ${escapeHtml(order.size)} / ${escapeHtml(order.color)}</td><td>${order.quantity}</td><td>${money(order.total)}</td><td>${escapeHtml(order.expectedArrival || "Not set")}</td><td><select class="select preorder-status" data-preorder-status="${escapeHtml(order.id)}">${["Pending","Confirmed","Processing","Ready for Delivery","Delivered","Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Pre-order requests will appear here.</p></div>`}`;
     return;
   }
   if (state.adminTab === "settings") {
     const settings = state.settings.store || {};
     const homepage = settings.homepage || {};
     const delivery = settings.deliverySettings || {};
-    root.innerHTML = `<div class="admin-toolbar"><h2>Store settings</h2></div><form id="settings-form" class="form-grid"><label class="form-field">Store name<input class="field" name="storeName" required value="${escapeHtml(settings.storeName || "Two Twenty")}"></label><label class="form-field">Slogan<input class="field" name="slogan" required value="${escapeHtml(settings.slogan || "DIALED IN.")}"></label><label class="form-field">Currency<input class="field" name="currency" required value="${escapeHtml(settings.currency || "GMD")}"></label><label class="form-field">Country<input class="field" name="country" required value="${escapeHtml(settings.country || "The Gambia")}"></label><label class="form-field full">WhatsApp contact number (optional)<input class="field" name="whatsappNumber" type="tel" value="${escapeHtml(settings.whatsappNumber || "")}"></label><label class="form-field full">Announcement bar text<input class="field" name="announcement" value="${escapeHtml(homepage.announcement || "")}" placeholder="220 — THE GAMBIA, DIALED IN."></label><label class="form-field full">Available payment methods (comma separated; only methods actually offered by your store)<input class="field" name="paymentMethods" value="${escapeHtml((settings.availablePaymentMethods || []).join(", "))}"></label><label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label><label class="form-field">Delivery fee (leave empty if not configured)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label><label class="form-field full"><span>Promotional banner</span><span><input type="checkbox" name="bannerEnabled" ${homepage.bannerEnabled ? "checked" : ""}> Show on storefront</span></label><label class="form-field">Banner eyebrow<input class="field" name="bannerEyebrow" value="${escapeHtml(homepage.bannerEyebrow || "")}"></label><label class="form-field">Banner title<input class="field" name="bannerTitle" value="${escapeHtml(homepage.bannerTitle || "")}"></label><label class="form-field full">Banner text<textarea class="textarea" name="bannerBody">${escapeHtml(homepage.bannerBody || "")}</textarea></label><label class="form-field">Banner link (optional)<input class="field" name="bannerLink" value="${escapeHtml(homepage.bannerLink || "")}"></label><label class="form-field">Button label<input class="field" name="bannerCta" value="${escapeHtml(homepage.bannerCta || "")}"></label><div class="form-field full"><button class="button" type="submit">Save settings</button></div></form>`;
+    const social = settings.socialLinks || {};
+    root.innerHTML = `<div class="admin-toolbar"><h2>Store settings</h2></div><form id="settings-form" class="form-grid"><label class="form-field">Store name<input class="field" name="storeName" required value="${escapeHtml(settings.storeName || "Two Twenty")}"></label><label class="form-field">Slogan<input class="field" name="slogan" required value="${escapeHtml(settings.slogan || "DIALED IN.")}"></label><label class="form-field">Currency<input class="field" name="currency" required value="${escapeHtml(settings.currency || "GMD")}"></label><label class="form-field">Country<input class="field" name="country" required value="${escapeHtml(settings.country || "The Gambia")}"></label><label class="form-field full">WhatsApp contact number (optional)<input class="field" name="whatsappNumber" type="tel" value="${escapeHtml(settings.whatsappNumber || "")}"></label><label class="form-field full">WhatsApp account link (HTTPS)<input class="field" name="whatsappUrl" type="url" placeholder="https://wa.me/..." value="${escapeHtml(social.whatsappUrl || "")}"></label><label class="form-field full">TikTok account link (HTTPS)<input class="field" name="tiktokUrl" type="url" placeholder="https://www.tiktok.com/..." value="${escapeHtml(social.tiktokUrl || "")}"></label><label class="form-field full">Wave payment link (optional, HTTPS)<input class="field" name="wavePaymentUrl" type="url" placeholder="Add when available" value="${escapeHtml(social.wavePaymentUrl || "")}"></label><label class="form-field full">Announcement bar text<input class="field" name="announcement" value="${escapeHtml(homepage.announcement || "")}" placeholder="220 — THE GAMBIA, DIALED IN."></label><label class="form-field full">Available payment methods (comma separated)<input class="field" name="paymentMethods" value="${escapeHtml(settings.availablePaymentMethods?.length ? settings.availablePaymentMethods.join(", ") : "WhatsApp, Wave")}"></label><p class="form-field full modal-footnote">WhatsApp and Wave appear at checkout only when enabled here and their account/payment link is configured. Wave remains unavailable until its link is added.</p><label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label><label class="form-field">Delivery fee (leave empty if not configured)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label><p class="form-field modal-footnote">Delivery fee is charged only when the customer selects delivery. Pickup has no delivery fee.</p><label class="form-field full"><span>Promotional banner</span><span><input type="checkbox" name="bannerEnabled" ${homepage.bannerEnabled ? "checked" : ""}> Show on storefront</span></label><label class="form-field">Banner eyebrow<input class="field" name="bannerEyebrow" value="${escapeHtml(homepage.bannerEyebrow || "")}"></label><label class="form-field">Banner title<input class="field" name="bannerTitle" value="${escapeHtml(homepage.bannerTitle || "")}"></label><label class="form-field full">Banner text<textarea class="textarea" name="bannerBody">${escapeHtml(homepage.bannerBody || "")}</textarea></label><label class="form-field">Banner link (optional)<input class="field" name="bannerLink" value="${escapeHtml(homepage.bannerLink || "")}"></label><label class="form-field">Button label<input class="field" name="bannerCta" value="${escapeHtml(homepage.bannerCta || "")}"></label><div class="form-field full"><button class="button" type="submit">Save settings</button></div></form>`;
   }
 }
 
 function openProductForm(product = null) {
   state.imageObjectUrls.forEach(URL.revokeObjectURL);
   state.imageObjectUrls = [];
-  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], condition: "", details: "", featured: false, newArrival: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], details: "", featured: false, newArrival: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
   const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <form id="product-form" data-product-id="${escapeHtml(p.id || "")}"><div class="form-grid">
       <label class="form-field">Product name<input class="field" name="name" required value="${escapeHtml(p.name)}"></label><label class="form-field">Price (GMD)<input class="field" name="price" type="number" min="0" step="0.01" required value="${escapeHtml(p.price)}"></label>
-      <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${state.adminCategories.map(item => `<option value="${escapeHtml(item.id)}" ${p.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label><label class="form-field">Condition (optional)<input class="field" name="condition" value="${escapeHtml(p.condition || "")}"></label>
+      <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${state.adminCategories.map(item => `<option value="${escapeHtml(item.id)}" ${p.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
       <div class="form-field full"><span>Product images — enter paths to images committed to the website repository (e.g. assets/products/black-tshirt.jpg)</span><div id="product-images">${(p.images || []).map(image => `<div class="image-path-row" style="display:flex;gap:6px;margin:6px 0"><input class="field image-path" value="${escapeHtml(image)}" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button></div>`).join("")}</div><div class="form-actions"><button class="button button-outline button-small" type="button" data-action="add-image-path">Add image path</button></div><div class="file-preview" id="image-previews"></div></div>
@@ -599,7 +686,7 @@ function updateMenu() {
   if (adminLink) adminLink.hidden = !state.auth.isAdmin;
   const footerAdminLink = document.querySelector("#admin-footer-nav");
   if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
-  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
 }
 
 function route() {
@@ -614,6 +701,7 @@ function route() {
   }
   if (routeName === "home") home();
   else if (routeName === "shop") shop();
+  else if (routeName === "preorders") preordersPage();
   else if (routeName === "product") productPage(decodeURIComponent(routeId || ""));
   else if (routeName === "preorder") preorderPage(decodeURIComponent(routeId || "").split("?")[0]);
   else if (routeName === "account") { app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Your Two Twenty account</h2><p>View your profile and live order updates.</p><button class="button" data-action="account">Open account</button></div></section>`; }
@@ -628,15 +716,51 @@ function renderState() {
   const routeName = state.route.split("?")[0];
   if (routeName === "home") home();
   else if (routeName === "shop") shop();
+  else if (routeName === "preorders") preordersPage();
   else if (routeName.startsWith("product/")) productPage(decodeURIComponent(routeName.split("/")[1]));
   else if (routeName.startsWith("preorder/")) preorderPage(decodeURIComponent(routeName.split("/")[1]));
   else if (state.route === "admin" && state.auth.isAdmin) { adminShell(); }
+  updateCheckoutDelivery();
+}
+
+function updateCheckoutDelivery() {
+  const form = document.querySelector("#checkout-form");
+  if (!form) return;
+  const selected = form.querySelector('input[name="deliveryRequired"]:checked')?.value || "";
+  const deliveryFields = form.querySelector("[data-delivery-address]");
+  const address = form.querySelector('textarea[name="address"]');
+  const feeNote = form.querySelector("[data-delivery-fee-note]");
+  const summary = form.querySelector("[data-checkout-summary]");
+  const isPreorder = form.dataset.preorder === "true";
+  const items = getItems();
+  const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
+  if (deliveryFields) deliveryFields.hidden = selected !== "yes";
+  if (address) address.required = selected === "yes";
+  if (isPreorder) {
+    if (feeNote) feeNote.textContent = selected === "yes" ? "Delivery fee will be confirmed by the store before fulfilment." : "";
+    if (summary) summary.textContent = selected ? `Pre-order request only · ${selected === "yes" ? "Delivery requested" : "Pickup selected"} · no payment collected.` : "Pre-order request only. No payment is collected online.";
+    return;
+  }
+  const feeValue = state.settings.store?.deliverySettings?.deliveryFee;
+  const fee = feeValue == null || feeValue === "" ? null : Number(feeValue);
+  if (selected === "yes") {
+    if (feeNote) feeNote.textContent = fee == null ? "Delivery fee has not been configured; the store will confirm it before confirming the order." : `Delivery fee ${money(fee)} is included in your total.`;
+    if (summary) summary.textContent = fee == null ? `Subtotal ${money(subtotal)} · delivery fee to be confirmed.` : `Subtotal ${money(subtotal)} + delivery ${money(fee)} = ${money(subtotal + fee)}.`;
+  } else if (selected === "no") {
+    if (feeNote) feeNote.textContent = "";
+    if (summary) summary.textContent = `Pickup selected · no delivery fee · total ${money(subtotal)}.`;
+  } else {
+    if (feeNote) feeNote.textContent = "";
+    if (summary) summary.textContent = "Choose delivery or pickup to calculate your order total.";
+  }
 }
 
 async function submitCheckout(form) {
   if (!state.auth.user) throw new Error("Please sign in before checkout.");
   const data = new FormData(form);
-  const customer = { name: String(data.get("name") || "").trim(), email: String(data.get("email") || "").trim(), phone: String(data.get("phone") || "").trim(), address: String(data.get("address") || "").trim(), note: String(data.get("note") || "").trim() };
+  const deliveryRequired = data.get("deliveryRequired") === "yes";
+  const paymentMethod = String(data.get("paymentMethod") || "").trim();
+  const customer = { name: String(data.get("name") || "").trim(), email: String(data.get("email") || "").trim(), phone: String(data.get("phone") || "").trim(), address: deliveryRequired ? String(data.get("address") || "").trim() : "", note: String(data.get("note") || "").trim(), deliveryRequired };
   const cart = getItems();
   if (!cart.length) throw new Error("Your bag is empty.");
   if (state.isSubmittingOrder) throw new Error("Your order is already being submitted.");
@@ -654,14 +778,24 @@ async function submitCheckout(form) {
   }
   state.isSubmittingOrder = true;
   try {
+    let response;
     if (ordinary.length) {
       state.orderSubmissionId = state.orderSubmissionId || crypto.randomUUID();
-      await submitOrder({ requestId: state.orderSubmissionId, customer, paymentMethod: String(data.get("paymentMethod") || "").trim(), items: ordinary.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) });
+      response = await submitOrder({ requestId: state.orderSubmissionId, customer, paymentMethod, items: ordinary.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) });
       state.orderSubmissionId = null;
     }
-    if (preorderItems.length) await submitOrder({ customer, items: preorderItems.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) }, true);
+    if (preorderItems.length) {
+      state.preorderSubmissionId = state.preorderSubmissionId || crypto.randomUUID();
+      response = await submitOrder({ requestId: state.preorderSubmissionId, customer, items: preorderItems.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })) }, true);
+      state.preorderSubmissionId = null;
+    }
     clearCart();
-    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p><button class="button" data-action="close-overlay">Continue shopping</button></section></div>`;
+    const contactLink = preorderItems.length
+      ? whatsappMessageLink(`Hello Two Twenty, I have submitted a pre-order request${response?.requests?.[0]?.requestNumber ? ` ${response.requests[0].requestNumber}` : ""}.`)
+      : paymentMethod === "WhatsApp"
+        ? whatsappMessageLink(`Hello Two Twenty, I have submitted order ${response?.orderNumber || ""} for review.`)
+        : paymentMethod === "Wave" ? secureExternalLink(state.settings.store?.socialLinks?.wavePaymentUrl) : "";
+    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p>${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentMethod === "Wave" ? "Continue to Wave" : "Continue on WhatsApp"}</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
     notify("Your order request was submitted.", "success");
   } finally {
     state.isSubmittingOrder = false;
@@ -760,6 +894,14 @@ document.addEventListener("click", async event => {
   } else if (action === "retry-account-data") {
     accountPage();
   } else if (action === "continue-shopping") overlay.innerHTML = "";
+  else if (action === "toggle-password") {
+    const input = actionElement.closest(".form-field")?.querySelector('input[name="password"]');
+    if (!input) return;
+    const showing = input.type === "password";
+    input.type = showing ? "text" : "password";
+    actionElement.textContent = showing ? "Hide" : "Show";
+    actionElement.setAttribute("aria-pressed", String(showing));
+  }
   else if (action === "open-signin") authModal("signin");
   else if (action === "open-register") authModal("register");
   else if (action === "switch-register") authModal("register");
@@ -776,6 +918,36 @@ document.addEventListener("click", async event => {
   } else if (action === "orders") { document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }); }
   else if (action === "new-product") openProductForm();
   else if (action === "new-category") openCategoryForm();
+  else if (action === "seed-categories") {
+    const defaults = ["T-Shirts", "Pants", "Underwear", "Hoodies and Jumpers", "Sweaters", "Headwear", "Shorts", "Jeans", "Shirts", "Crop Tops"];
+    const existing = new Set(state.adminCategories.map(category => category.name.trim().toLowerCase()));
+    const missing = defaults.filter(name => !existing.has(name.toLowerCase()));
+    if (!missing.length) { notify("All requested categories already exist.", "success"); return; }
+    await withLoading(actionElement, "Adding categories…", async () => {
+      try {
+        const nextOrder = Math.max(-1, ...state.adminCategories.map(category => Number(category.displayOrder || 0)));
+        for (const [index, name] of missing.entries()) {
+          await saveCategory({ name, active: true, displayOrder: nextOrder + index + 1 }, state.auth.isAdmin);
+        }
+        notify("Requested categories added.", "success");
+      } catch (error) { showError(error); }
+    });
+  } else if (action === "save-product") {
+    const productId = actionElement.dataset.productId || state.currentProductId;
+    if (!state.auth.user) { notify("Sign in to save pieces to your account.", "error"); authModal("signin"); return; }
+    if (!productId) return;
+    const isSaved = state.savedProductIds.includes(productId);
+    await withLoading(actionElement, isSaved ? "Removing…" : "Saving…", async () => {
+      try {
+        await setSavedProduct(state.auth.user.uid, productId, !isSaved);
+        notify(isSaved ? "Piece removed from saved items." : "Piece saved to your account.", "success");
+      } catch (error) { showError(error); }
+    });
+  } else if (action === "open-saved-product") {
+    const productId = actionElement.dataset.productId;
+    overlay.innerHTML = "";
+    location.hash = productUrl(productId);
+  }
   else if (action === "add-variant") {
     const row = document.createElement("div");
     row.className = "variant-editor";
@@ -797,9 +969,10 @@ document.addEventListener("click", async event => {
     const variant = productChoiceVariant();
     const quantity = Number(document.querySelector("#product-quantity")?.textContent || 1);
     if (!product || !variant) { notify("Select an available size and colour.", "error"); return; }
-    const isPreorder = action === "preorder";
-    if (isPreorder ? !product.preorderEnabled || preorderRemaining(product) < quantity : variant.stock < quantity) { notify("That selection is no longer available.", "error"); return; }
-    if (isPreorder) {
+    const isPreorder = product.preorderEnabled === true;
+    if (action === "buy-now" && isPreorder) { notify("Pre-order pieces are request-only. Add the request to your bag or use the pre-order flow.", "error"); return; }
+    if (isPreorder ? preorderRemaining(product) < quantity : variant.stock < quantity) { notify("That selection is no longer available.", "error"); return; }
+    if (action === "preorder") {
       state.selectedQuantity = quantity;
       location.hash = `#preorder/${encodeURIComponent(product.id)}?variant=${encodeURIComponent(variant.id)}&quantity=${quantity}`;
       return;
@@ -826,7 +999,7 @@ document.addEventListener("click", async event => {
     const quantity = document.querySelector("#product-quantity");
     const product = findProduct(state.currentProductId);
     const variant = productChoiceVariant();
-    const max = variant?.stock || (product?.preorderEnabled ? preorderRemaining(product) : 1);
+    const max = product?.preorderEnabled ? preorderRemaining(product) : variant?.stock || 1;
     state.selectedQuantity = Math.max(1, Math.min(max || 1, Number(quantity.textContent) + Number(actionElement.dataset.quantity)));
     quantity.textContent = state.selectedQuantity;
   } else if (action === "remove-cart") {
@@ -870,13 +1043,17 @@ document.addEventListener("click", event => {
   if (quantity) {
     const product = findProduct(state.currentProductId);
     const variant = productChoiceVariant();
-    const max = variant?.stock || preorderRemaining(product) || 1;
+    const max = product?.preorderEnabled ? preorderRemaining(product) : variant?.stock || 1;
     const target = document.querySelector("#product-quantity");
     if (target) {
       state.selectedQuantity = Math.max(1, Math.min(max, Number(target.textContent) + Number(quantity.dataset.quantity)));
       target.textContent = state.selectedQuantity;
     }
   }
+});
+
+document.addEventListener("change", event => {
+  if (event.target.matches('input[name="deliveryRequired"]')) updateCheckoutDelivery();
 });
 
 document.addEventListener("click", event => {
@@ -997,7 +1174,7 @@ document.addEventListener("submit", async event => {
       if (unloaded.length) throw new Error(`Could not load product image: ${unloaded[0]}. Check the path and try again.`);
       const variants = [...form.querySelectorAll("[data-variant-row]")].map(row => ({ id: row.querySelector(".variant-id").value, size: row.querySelector(".variant-size").value, color: row.querySelector(".variant-color").value, stock: Number(row.querySelector(".variant-stock").value) }));
       const original = form.dataset.productId ? (findProduct(form.dataset.productId) || state.adminProducts.find(item => item.id === form.dataset.productId)) : {};
-      await saveProduct({ ...original, id: form.dataset.productId, name: data.get("name"), description: data.get("description"), price: data.get("price"), categoryId: data.get("categoryId"), images, variants, active: data.has("active"), featured: data.has("featured"), newArrival: data.has("newArrival"), preorderEnabled: data.has("preorderEnabled"), preorderLimit: data.get("preorderLimit"), expectedArrival: data.get("expectedArrival"), condition: data.get("condition"), details: data.get("details"), sku: data.get("sku") || form.dataset.productId }, state.auth.isAdmin);
+      await saveProduct({ ...original, id: form.dataset.productId, name: data.get("name"), description: data.get("description"), price: data.get("price"), categoryId: data.get("categoryId"), images, variants, active: data.has("active"), featured: data.has("featured"), newArrival: data.has("newArrival"), preorderEnabled: data.has("preorderEnabled"), preorderLimit: data.get("preorderLimit"), expectedArrival: data.get("expectedArrival"), details: data.get("details"), sku: data.get("sku") || form.dataset.productId }, state.auth.isAdmin);
       overlay.innerHTML = "";
       notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
     } else if (form.id === "category-form") {
@@ -1009,7 +1186,7 @@ document.addEventListener("submit", async event => {
       const data = new FormData(form);
       const deliveryFee = data.get("deliveryFee");
       if (deliveryFee !== "" && (!Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0)) throw new Error("Enter a non-negative delivery fee or leave the field empty.");
-      await saveSettings({ storeName: data.get("storeName"), slogan: data.get("slogan"), currency: data.get("currency"), country: data.get("country"), whatsappNumber: data.get("whatsappNumber"), announcement: data.get("announcement") || "", paymentMethods: data.get("paymentMethods") || "", deliveryInstructions: data.get("deliveryInstructions") || "", deliveryFee: data.get("deliveryFee") || "", bannerEnabled: data.has("bannerEnabled"), bannerEyebrow: data.get("bannerEyebrow") || "", bannerTitle: data.get("bannerTitle") || "", bannerBody: data.get("bannerBody") || "", bannerLink: data.get("bannerLink") || "", bannerCta: data.get("bannerCta") || "" }, state.auth.isAdmin);
+      await saveSettings({ storeName: data.get("storeName"), slogan: data.get("slogan"), currency: data.get("currency"), country: data.get("country"), whatsappNumber: data.get("whatsappNumber"), whatsappUrl: data.get("whatsappUrl"), tiktokUrl: data.get("tiktokUrl"), wavePaymentUrl: data.get("wavePaymentUrl"), announcement: data.get("announcement") || "", paymentMethods: data.get("paymentMethods") || "", deliveryInstructions: data.get("deliveryInstructions") || "", deliveryFee: data.get("deliveryFee") || "", bannerEnabled: data.has("bannerEnabled"), bannerEyebrow: data.get("bannerEyebrow") || "", bannerTitle: data.get("bannerTitle") || "", bannerBody: data.get("bannerBody") || "", bannerLink: data.get("bannerLink") || "", bannerCta: data.get("bannerCta") || "" }, state.auth.isAdmin);
       notify("Store settings saved.", "success");
     } else if (form.id === "checkout-form") await submitCheckout(form);
     else if (form.id === "profile-form") {
@@ -1067,6 +1244,11 @@ watchAuth(authState => {
     state.orderUnsubscribe = null; state.preorderUnsubscribe = null;
     state.stopCustomerProfile?.();
     state.stopCustomerProfile = null;
+    state.stopSavedProducts?.();
+    state.stopSavedProducts = null;
+    state.savedProductIds = [];
+    state.savedProductsReady = !nextUid;
+    state.savedProductsError = "";
     state.customerProfile = null;
     state.customerProfileReady = !nextUid;
     state.customerProfileError = "";
@@ -1078,6 +1260,7 @@ watchAuth(authState => {
   }
   state.auth = authState;
   if (nextUid && firebaseReady && !state.stopCustomerProfile) startCustomerProfileWatch(nextUid);
+  if (nextUid && firebaseReady && !state.stopSavedProducts) startSavedProductsWatch(nextUid);
   updateMenu();
   if (authState.error) notify("Unable to verify admin permissions.", "error");
   if (authState.isAdmin) startAdminListeners();
@@ -1117,6 +1300,7 @@ watchCatalog({
   },
   onSettings(settings, fromCache) {
     state.settings = settings;
+    renderSocialLinks();
     state.adminLoads.settings = true;
     delete state.adminErrors.settings;
     if (state.route === "admin" && state.adminTab === "settings") renderAdminTab();
@@ -1165,6 +1349,7 @@ if (!navigator.onLine && firebaseReady && !state.catalogReady) {
   state.catalogOffline = true;
   state.catalogError = "You're offline. Check your connection and try again.";
 }
+renderSocialLinks();
 route();
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", finishInitialLoading, { once: true });
 else finishInitialLoading();

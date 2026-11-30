@@ -1,4 +1,7 @@
-process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+const firestoreHost = process.env.TEST_FIRESTORE_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
+const authHost = process.env.TEST_AUTH_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099";
+const functionsHost = process.env.TEST_FUNCTIONS_EMULATOR_HOST || "127.0.0.1:5001";
+process.env.FIRESTORE_EMULATOR_HOST = firestoreHost;
 
 const assert = require("node:assert/strict");
 const { initializeApp } = require("firebase-admin/app");
@@ -8,7 +11,7 @@ initializeApp({ projectId: "demo-twotwenty" });
 const db = getFirestore();
 
 async function createAuthUser(email) {
-  const response = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key", {
+  const response = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ email, password: "TestPass123!", returnSecureToken: true })
@@ -19,7 +22,7 @@ async function createAuthUser(email) {
 }
 
 async function callFunction(name, data, token) {
-  const response = await fetch(`http://127.0.0.1:5001/demo-twotwenty/us-central1/${name}`, {
+  const response = await fetch(`http://${functionsHost}/demo-twotwenty/us-central1/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ data })
@@ -72,7 +75,7 @@ async function main() {
     sizes: ["M"],
     colors: ["Black"],
     variants: [{ id: "m-black", size: "M", color: "Black", stock: 3 }],
-    preorderEnabled: true,
+    preorderEnabled: false,
     preorderLimit: 5,
     preorderReserved: 0,
     expectedArrival: "2026-12-15",
@@ -83,7 +86,7 @@ async function main() {
   await db.doc("categories/smoke-category").set({ name: "Visible category", active: true });
   await db.doc("categories/inactive-category").set({ name: "Inactive category", active: false });
 
-  const firestoreApi = "http://127.0.0.1:8080/v1/projects/demo-twotwenty/databases/(default)/documents";
+  const firestoreApi = `http://${firestoreHost}/v1/projects/demo-twotwenty/databases/(default)/documents`;
   const publicProduct = await fetch(`${firestoreApi}/products/smoke-product`);
   assert.equal(publicProduct.status, 200, "public reads can access active products");
   const hiddenProduct = await fetch(`${firestoreApi}/products/inactive-product`);
@@ -103,6 +106,33 @@ async function main() {
     body: JSON.stringify({ fields: { role: { stringValue: "admin" } } })
   });
   assert.equal(forbiddenAdminWrite.status, 403, "customers cannot grant themselves admin access");
+  const savedProductWrite = await fetch(`${firestoreApi}:commit`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
+    body: JSON.stringify({ writes: [{
+      update: {
+        name: `projects/demo-twotwenty/databases/(default)/documents/users/${customer.localId}/savedProducts/smoke-product`,
+        fields: { productId: { stringValue: "smoke-product" } }
+      },
+      updateMask: { fieldPaths: ["productId"] },
+      updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
+    }] })
+  });
+  assert.equal(savedProductWrite.status, 200, "customers can save products on their own profile");
+  assert.equal((await fetch(`${firestoreApi}/users/${customer.localId}/savedProducts/smoke-product`, {
+    headers: { authorization: `Bearer ${customer.idToken}` }
+  })).status, 200, "customers can read their own saved products");
+  assert.equal((await fetch(`${firestoreApi}/users/${customer.localId}/savedProducts/smoke-product`, {
+    headers: { authorization: `Bearer ${otherCustomer.idToken}` }
+  })).status, 403, "customers cannot read another user's saved products");
+  assert.equal((await fetch(`${firestoreApi}/users/${customer.localId}/savedProducts/smoke-product`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${otherCustomer.idToken}` }
+  })).status, 403, "customers cannot delete another user's saved products");
+  assert.equal((await fetch(`${firestoreApi}/users/${customer.localId}/savedProducts/smoke-product`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${customer.idToken}` }
+  })).status, 200, "customers can remove products from their own saved list");
 
   const adminProductUrl = `${firestoreApi}/products?documentId=admin-managed`;
   const productFields = {
@@ -176,6 +206,20 @@ async function main() {
   const savedOrder = await db.doc(`orders/${first.orderId}`).get();
   assert.equal(savedOrder.data().status, "Cancelled");
   assert.equal(savedOrder.data().paymentStatus, "Unpaid");
+  const pickup = await callFunction("createOrder", {
+    requestId: "smoke-pickup-request-0001",
+    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "", deliveryRequired: false },
+    paymentMethod: "Test method",
+    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+  }, customer.idToken);
+  const pickupOrder = await db.doc(`orders/${pickup.orderId}`).get();
+  assert.equal(pickupOrder.data().deliveryMethod, "Pickup");
+  assert.equal(pickupOrder.data().deliveryFee, 0);
+  assert.equal(pickupOrder.data().total, 20, "pickup total has no delivery fee");
+  await callFunction("setOrderStatus", { orderId: pickup.orderId, status: "Confirmed" }, adminUser.idToken);
+  assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 2, "pickup confirmation commits stock without a delivery fee");
+  await callFunction("setOrderStatus", { orderId: pickup.orderId, status: "Cancelled" }, adminUser.idToken);
+  assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "cancelling pickup restores stock");
   const ownOrderRead = await fetch(`${firestoreApi}/orders/${first.orderId}`, {
     headers: { authorization: `Bearer ${customer.idToken}` }
   });
@@ -184,6 +228,18 @@ async function main() {
     headers: { authorization: `Bearer ${otherCustomer.idToken}` }
   });
   assert.equal(otherOrderRead.status, 403, "customers cannot read another user's orders");
+
+  await db.doc("settings/store").update({ availablePaymentMethods: ["WhatsApp"] });
+  await assert.rejects(
+    callFunction("createOrder", {
+      requestId: "smoke-order-no-whatsapp-link",
+      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+      paymentMethod: "WhatsApp",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /WhatsApp payment is not available/
+  );
+  await db.doc("settings/store").update({ availablePaymentMethods: ["Test method"] });
 
   await db.doc("products/smoke-product").update({
     variants: [{ id: "m-black", size: "M", color: "Black", stock: 2 }]
@@ -201,12 +257,26 @@ async function main() {
   await callFunction("setOrderStatus", { orderId: "legacy-order", status: "Cancelled" }, adminUser.idToken);
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "cancelling a legacy committed order restores stock");
 
-  const preorderResult = await callFunction("createPreorder", {
+  await db.doc("products/smoke-product").update({ preorderEnabled: true });
+  await assert.rejects(
+    callFunction("createOrder", {
+      requestId: "smoke-order-preorder-only-0001",
+      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+      paymentMethod: "Test method",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /pre-order requests only/
+  );
+  const preorderData = {
+    requestId: "smoke-preorder-request-0001",
     customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
     items: [{ productId: "smoke-product", variantId: "m-black", quantity: 2 }]
-  }, customer.idToken);
+  };
+  const preorderResult = await callFunction("createPreorder", preorderData, customer.idToken);
+  const duplicatePreorder = await callFunction("createPreorder", preorderData, customer.idToken);
+  assert.deepEqual(duplicatePreorder.requests, preorderResult.requests, "repeated pre-order submission returns the existing request");
   const preorderSnapshot = await db.collection("preorders").get();
-  assert.equal(preorderSnapshot.size, 1, "callable stores a pre-order request");
+  assert.equal(preorderSnapshot.size, 1, "idempotent callable stores only one pre-order request");
   const preorder = preorderSnapshot.docs[0];
   assert.equal(preorder.data().status, "Pending");
   assert.equal((await db.doc("products/smoke-product").get()).data().preorderReserved, 2);
