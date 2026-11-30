@@ -5,6 +5,7 @@ import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCar
 import { notify } from "./notifications.js";
 import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, updateOrderStatus, updatePreorderStatus, submitOrder } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
+import { errorMessageForUser } from "./error-messages.js";
 
 const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
@@ -50,7 +51,7 @@ const statusForDisplay = value => ({
 }[String(value || "").toLowerCase()] || value || "Pending");
 const showError = error => {
   console.error(error);
-  notify(error?.message || "Something went wrong. Please try again.", "error");
+  notify(errorMessageForUser(error), "error");
 };
 
 function revealInitialLoader() {
@@ -330,7 +331,7 @@ function accountPage() {
     if (root) renderCustomerOrders();
   }, error => {
     state.customerOrdersReady = true;
-    state.customerOrdersError = error.message;
+    state.customerOrdersError = errorMessageForUser(error);
     showError(error);
     renderCustomerOrders();
   });
@@ -341,7 +342,7 @@ function accountPage() {
     renderCustomerOrders();
   }, error => {
     state.customerPreordersReady = true;
-    state.customerPreordersError = error.message;
+    state.customerPreordersError = errorMessageForUser(error);
     showError(error);
     renderCustomerOrders();
   });
@@ -380,7 +381,7 @@ function startCustomerProfileWatch(uid) {
   }, error => {
     state.stopCustomerProfile = null;
     state.customerProfileReady = true;
-    state.customerProfileError = error.message;
+    state.customerProfileError = errorMessageForUser(error);
     showError(error);
     renderCustomerProfile();
   });
@@ -1122,12 +1123,12 @@ watchCatalog({
     updateCatalogLoad("settings", fromCache);
   },
   onError(error, collectionName) {
-    state.catalogError = error.message;
+    state.catalogError = errorMessageForUser(error);
     console.error("Live catalogue update failed.", error);
     if (!state.catalogReady) {
       if (collectionName === "settings") {
         state.adminLoads.settings = true;
-        state.adminErrors.settings = error.message;
+        state.adminErrors.settings = errorMessageForUser(error);
       }
       renderCatalogGate(state.route);
       if (collectionName === "settings" && state.route === "admin" && state.adminTab === "settings") renderAdminTab();
@@ -1151,7 +1152,7 @@ const startAdminListeners = () => {
   };
   const fail = name => error => {
     state.adminLoads[name] = true;
-    state.adminErrors[name] = error.message;
+    state.adminErrors[name] = errorMessageForUser(error);
     showError(error);
     if (state.route.split("?")[0] === "admin") renderAdminTab();
   };
