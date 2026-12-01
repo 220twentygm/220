@@ -18,15 +18,15 @@ An active product marked `preorderEnabled` is request-only: customers cannot use
 
 ### `categories/{categoryId}`
 
-- `name`, `image` (optional repository path), `description`
+- `name`, `section` (`women-clothing`, `women-accessories`, `women-footwear`, or `other`), `image` (optional repository path), `description`
 - `active`, `displayOrder`
 - `createdAt`, `updatedAt`: Firestore server timestamps
 
-Category IDs are generated from the name for new categories. The admin dashboard can edit, activate/deactivate, reorder, and delete categories. The storefront is presented as one unisex collection; organize categories by garment type rather than gender.
+Category IDs are generated from the name for new categories. The admin dashboard can edit, activate/deactivate, reorder, and delete categories. Its idempotent women's-category action organizes existing matching categories rather than creating duplicate names, and supports all requested clothing, accessories, and footwear categories.
 
 ### `orders/{orderId}`
 
-Orders are written only by the authenticated `createOrder` callable function. Fields include:
+Orders are written only by the authenticated, email-verified `createOrder` callable function. Customers must verify their Firebase Authentication email before placing orders or pre-orders. New accounts receive a verification email and can resend it from the account or checkout screen. Fields include:
 
 - `orderId`, `orderNumber`, `customerUid`
 - `customerName`, `customerEmail`, `customerPhone`, `customerNote`
@@ -65,13 +65,13 @@ Customers cannot create or edit these documents from the website. Admin status i
 ### `settings/store`
 
 - `storeName`, `slogan`, `currency`, `country`, `whatsappNumber`
-- `deliverySettings`: `{ deliveryFee, zones: [{ name, fee }], instructions }`; configured area fees take priority over the default fee
+- `deliverySettings`: `{ deliveryWhatsAppNumber, deliveryFee, zones: [{ name, fee }], instructions }`; configured area fees take priority over the default fee
 - `availablePaymentMethods`: array of methods actually offered by the store
 - `socialLinks`: `{ whatsappUrl, tiktokUrl, wavePaymentUrl }` (optional HTTPS links)
 - `homepage`: announcement and up to three promotional banners, each with `enabled`, `eyebrow`, `title`, `body`, `link`, and `cta`
 - `updatedAt`: server timestamp
 
-The admin Store Settings tab lets administrators define delivery areas and their fees. Customers select an area at checkout to see the configured delivery estimate; the callable function independently reads and applies the matching fee. Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered. Wave is shown at checkout but remains unavailable until a Wave link is entered and Wave is enabled in the payment-method list.
+The admin Delivery Settings tab lets administrators configure Gambian delivery areas, fees, instructions, and the delivery contact's WhatsApp number. The number must use international E.164 format (for example `+2201234567`) and is used in the post-order delivery contact link. Store settings are public-readable because checkout uses the same document; only administrators may update them under `firestore.rules`. Customers select an area at checkout to see the configured delivery estimate; the callable function independently reads and applies the matching fee. Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered. Wave is shown at checkout but remains unavailable until a Wave link is entered and Wave is enabled in the payment-method list.
 
 ### `preorders/{preorderId}` (optional storefront feature)
 
@@ -107,7 +107,7 @@ Public visitors can query only active products and active categories; settings a
 
    Cloud Functions deployment may require a billing-enabled Firebase plan. The browser calls Functions in `us-central1`, as configured in `js/firebase.ts`.
 6. Configure Authentication authorized domains for the deployed site and enable Email/Password sign-in.
-7. Create the first admin as described below, then sign in and configure confirmed store settings before accepting orders. The Categories tab includes an idempotent action to add T-Shirts, Pants, Underwear, Hoodies and Jumpers, Sweaters, Headwear, Shorts, Jeans, Shirts, and Crop Tops; adjust or remove them there.
+7. Create the first admin as described below, then sign in and configure confirmed store settings before accepting orders. The Categories tab includes an idempotent action to add the requested women's apparel, accessories, and footwear categories; use Delivery Settings to enter the current delivery contact number and confirmed local delivery fees.
 8. Run `npm run build` and deploy the contents of `dist/` to the chosen static host. For GitHub Pages, ensure the repository image files are committed at the paths entered in the dashboard.
 
 Do not deploy Storage rules or enable Firebase Storage for this site; it is not part of the image workflow.

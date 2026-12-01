@@ -1,9 +1,9 @@
 import { firebaseReady } from "./firebase.ts";
-import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
+import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, resendVerificationEmail, refreshEmailVerification, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, updateOrderStatus, updatePreorderStatus, submitOrder } from "./admin.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, updateOrderStatus, updatePreorderStatus, submitOrder } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -38,6 +38,14 @@ const whatsappMessageLink = message => {
   url.searchParams.set("text", message);
   return url.href;
 };
+const deliveryWhatsAppLink = orderNumber => {
+  const savedNumber = String(state.settings.store?.deliverySettings?.deliveryWhatsAppNumber || "").trim();
+  if (!/^\+[1-9]\d{7,14}$/.test(savedNumber)) return "";
+  const phone = savedNumber.slice(1);
+  const url = new URL(`https://wa.me/${phone}`);
+  url.searchParams.set("text", `Hello, I submitted order ${orderNumber} and would like help coordinating delivery.`);
+  return url.href;
+};
 const productUrl = id => `#product/${encodeURIComponent(id)}`;
 const path = () => location.hash.replace(/^#/, "") || "home";
 const findProduct = id => state.products.find(product => product.id === id) || state.adminProducts.find(product => product.id === id);
@@ -54,6 +62,23 @@ const productById = id => state.products.find(item => item.id === id) || state.a
 const timestampMillis = value => value?.toMillis?.() ?? (value ? Date.parse(value) || 0 : 0);
 const timestampDate = value => value?.toDate?.() ?? new Date(value || Date.now());
 const sortCategories = values => [...values].sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0) || a.name.localeCompare(b.name));
+const categorySections = [
+  ["women-clothing", "Women's clothing"],
+  ["women-accessories", "Women's accessories"],
+  ["women-footwear", "Women's footwear"],
+  ["other", "Other collections"]
+];
+const WOMENS_CATEGORIES = [
+  ["women-clothing", ["T-Shirts", "Crop Tops", "Tank Tops", "Blouses", "Shirts", "Bodysuits", "Hoodies", "Sweatshirts", "Sweaters", "Cardigans", "Dresses", "Skirts", "Jeans", "Sweatpants", "Leggings", "Trousers", "Shorts", "Cargo Pants", "Jumpsuits", "Rompers", "Tracksuits", "Jackets", "Blazers", "Coats", "Two-Piece Sets"]],
+  ["women-accessories", ["Caps", "Hats", "Sunglasses", "Handbags", "Shoulder Bags", "Tote Bags", "Purses", "Belts", "Scarves", "Watches", "Jewellery", "Earrings", "Necklaces", "Bracelets"]],
+  ["women-footwear", ["Sneakers", "Heels", "Sandals", "Slides", "Boots", "Flats", "Loafers"]]
+].flatMap(([section, names]) => names.map(name => ({ section, name })));
+const groupedCategories = categories => categorySections
+  .map(([section, label]) => ({ section, label, categories: sortCategories(categories.filter(item => (categorySections.some(([key]) => key === item.section) ? item.section : "other") === section)) }))
+  .filter(group => group.categories.length);
+const categoryOptionGroups = (categories, selectedId = "") => groupedCategories(categories)
+  .map(group => `<optgroup label="${escapeHtml(group.label)}">${group.categories.map(item => `<option value="${escapeHtml(item.id)}" ${selectedId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</optgroup>`)
+  .join("");
 const statusForDisplay = value => ({
   received: "Pending",
   pending: "Pending",
@@ -196,7 +221,7 @@ function home() {
     ${renderPromoBanners(homepage, store.slogan || "DIALED IN.")}
     ${collectionSection("Selected for you", "Two Twenty essentials", featured, "Explore")}
     <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by category</h2></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
-      ${categories.length ? `<div class="category-grid">${categories.map(item => `<a class="category-tile" href="#shop?category=${encodeURIComponent(item.id)}">${item.image ? renderImage(imageUrl(item.image), item.name) : ""}<span>${escapeHtml(item.name)}</span></a>`).join("")}</div>` : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
+      ${categories.length ? groupedCategories(categories).map(group => `<div class="category-group"><div class="category-group-heading"><h3>${escapeHtml(group.label)}</h3><a class="text-link" href="#shop?section=${encodeURIComponent(group.section)}">View all ↗</a></div><div class="category-grid">${group.categories.slice(0, 4).map(item => `<a class="category-tile" href="#shop?category=${encodeURIComponent(item.id)}">${item.image ? renderImage(imageUrl(item.image), item.name) : ""}<span>${escapeHtml(item.name)}</span></a>`).join("")}</div></div>`).join("") : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
     </section>
     <section class="brand-story" id="our-story">
       <div class="brand-story-heading"><p class="section-kicker">Our story / 220</p><h2>Four teenagers.<br>One idea: build it here.</h2></div>
@@ -210,6 +235,7 @@ function getShopFilters() {
   return {
     search: state.filters.search ?? hashQuery.get("q") ?? "",
     category: state.filters.category ?? hashQuery.get("category") ?? "",
+    section: state.filters.section ?? hashQuery.get("section") ?? "",
     size: state.filters.size ?? "",
     color: state.filters.color ?? "",
     availability: state.filters.availability ?? "",
@@ -226,6 +252,7 @@ function shop() {
     const text = `${product.name} ${product.description} ${categoryName(product.categoryId)} ${(product.variants || []).map(item => `${item.size} ${item.color}`).join(" ")}`.toLowerCase();
     return (!filter.search || text.includes(filter.search.toLowerCase()))
       && (!filter.category || product.categoryId === filter.category)
+      && (!filter.section || (state.categories.find(item => item.id === product.categoryId)?.section || "other") === filter.section)
       && (!filter.size || (product.variants || []).some(item => item.size.toLowerCase() === filter.size.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
       && (!filter.color || (product.variants || []).some(item => item.color.toLowerCase() === filter.color.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
       && (!filter.availability || (filter.availability === "available" && stockTotal(product) > 0) || (filter.availability === "soldout" && stockTotal(product) === 0))
@@ -241,7 +268,8 @@ function shop() {
     <div class="page-heading"><div><p class="section-kicker">220 / Unisex collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
       <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
-      <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${state.categories.map(item => `<option value="${escapeHtml(item.id)}" ${filter.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select>
+      <select class="select" data-filter="section" aria-label="Category section"><option value="">All sections</option>${categorySections.map(([section, label]) => `<option value="${section}" ${filter.section === section ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+      <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${categoryOptionGroups(state.categories, filter.category)}</select>
       <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="availability" aria-label="Availability"><option value="">Any availability</option><option value="available" ${filter.availability === "available" ? "selected" : ""}>In stock</option><option value="soldout" ${filter.availability === "soldout" ? "selected" : ""}>Sold out</option></select>
@@ -364,6 +392,7 @@ function accountPage() {
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
+    ${!user.emailVerified ? `<div class="verification-notice"><p>Verify your email before placing an order.</p><button class="text-link" data-action="resend-verification">Resend verification email</button><button class="text-link" data-action="check-email-verification">I've verified</button></div>` : ""}
     <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
     <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
     ${state.auth.isAdmin ? `<p><a href="#admin" class="text-link" data-action="close-overlay">Open admin dashboard ↗</a></p>` : ""}
@@ -519,6 +548,10 @@ function checkoutModal() {
     overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Sign in to continue</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Orders are linked to your customer account so you can follow their status.</p><button class="button" data-action="open-signin">Sign in / create account</button></section></div>`;
     return;
   }
+  if (!state.auth.user.emailVerified) {
+    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="verification-title" data-stop><div class="modal-title"><div><p class="section-kicker">Account verification</p><h2 id="verification-title">Verify your email</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="modal-footnote">We sent a verification link to ${escapeHtml(state.auth.user.email || "your email address")}. Open it before placing an order. You can resend the link or check again after verifying.</p><div class="form-actions"><button class="button" data-action="resend-verification">Resend verification email</button><button class="button button-outline" data-action="check-email-verification">I've verified</button></div></section></div>`;
+    return;
+  }
   const settings = state.settings.store || {};
   const zones = deliveryZones();
   const configuredMethods = Array.isArray(settings.availablePaymentMethods) ? settings.availablePaymentMethods : [];
@@ -542,7 +575,7 @@ function checkoutModal() {
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
       <label class="form-field">Contact email<input class="field" type="email" name="email" required value="${escapeHtml(state.auth.user.email || "")}"></label>
       <label class="form-field">Phone<input class="field" name="phone" type="tel" required value="${escapeHtml(state.customerProfile?.phone || "")}"></label>
-      <fieldset class="form-field full fulfilment-field"><legend>Do you need delivery?</legend><div class="fulfilment-options"><label class="payment-option"><input type="radio" name="deliveryRequired" value="yes" required><span>Yes, deliver to me</span></label><label class="payment-option"><input type="radio" name="deliveryRequired" value="no" required><span>No, I will pick up</span></label></div></fieldset>
+      <fieldset class="form-field full fulfilment-field"><legend>Do you want delivery?</legend><div class="fulfilment-options"><label class="payment-option"><input type="radio" name="deliveryRequired" value="yes" required><span>Yes, I want delivery</span></label><label class="payment-option"><input type="radio" name="deliveryRequired" value="no" required><span>No, I'll collect my order</span></label></div></fieldset>
       <div class="form-field full delivery-fields" data-delivery-address hidden>${zones.length ? `<label class="form-field">Town or delivery area<select class="select" name="deliveryZone"><option value="">Choose your area</option>${zones.map(zone => `<option value="${escapeHtml(zone.name)}">${escapeHtml(zone.name)} · ${money(zone.fee)}</option>`).join("")}</select></label>` : ""}<label class="form-field">Delivery address<textarea class="textarea" name="address" autocomplete="street-address"></textarea></label><p class="modal-footnote" data-delivery-fee-note></p></div>
       ${!preorders ? `<div class="form-field full"><span class="choice-label">Payment method</span><div class="payment-options">${paymentOptions}</div></div>` : ""}
       <label class="form-field full">Order note (optional)<textarea class="textarea" name="note"></textarea></label>
@@ -551,10 +584,10 @@ function checkoutModal() {
 }
 
 function adminShell() {
-  const tabs = ["overview", "products", "inventory", "categories", "orders", "preorders", "settings"];
+  const tabs = ["overview", "products", "inventory", "categories", "orders", "preorders", "delivery", "settings"];
   app.innerHTML = `<section class="admin-page"><div class="admin-header"><div><p class="section-kicker">Two Twenty / Control room</p><h1>Admin dashboard</h1></div><a href="#home" class="text-link">View storefront ↗</a></div>
     <div class="admin-config-notice">${firebaseReady ? `Signed in as ${escapeHtml(state.auth.user?.email)}. Admin data permissions are enforced by Firestore rules.` : `Firebase is not connected. Create an administrator document for your Firebase Authentication UID in <code>admins/{UID}</code> with <code>role: "admin"</code>.`}</div>
-    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab[0].toUpperCase()}${tab.slice(1)}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
+    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab === "delivery" ? "Delivery Settings" : `${tab[0].toUpperCase()}${tab.slice(1)}`}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
   renderAdminTab();
 }
 
@@ -578,12 +611,13 @@ function renderAdminLoading(tab) {
     categories: "categories",
     orders: "orders",
     preorders: "pre-order requests",
-    settings: "store settings"
+    settings: "store settings",
+    delivery: "delivery settings"
   };
   const rows = Array.from({ length: 5 }, () => `<div class="skeleton-admin-row">${Array.from({ length: 6 }, () => `<span class="skeleton-admin-cell skeleton-shimmer"></span>`).join("")}</div>`).join("");
   const content = tab === "overview"
     ? `<div class="skeleton-admin-stats">${Array.from({ length: 8 }, () => `<div class="skeleton-admin-stat skeleton-shimmer"></div>`).join("")}</div>${productSkeletonCards(4)}`
-    : tab === "settings"
+    : tab === "settings" || tab === "delivery"
       ? `<div class="skeleton-admin-form">${Array.from({ length: 8 }, () => `<span class="skeleton-admin-field skeleton-shimmer"></span>`).join("")}</div>`
       : `<div class="skeleton-admin-table">${rows}</div>`;
   return `<section class="admin-loading-state" role="status" aria-label="Loading ${labels[tab]}" aria-busy="true"><div class="admin-toolbar"><h2>Loading ${labels[tab]}</h2><span class="loader" aria-hidden="true"></span></div>${content}</section>`;
@@ -603,7 +637,8 @@ function renderAdminTab() {
     categories: ["categories"],
     orders: ["orders"],
     preorders: ["preorders"],
-    settings: ["settings"]
+    settings: ["settings"],
+    delivery: ["settings"]
   }[state.adminTab] || [];
   if (dependencies.some(name => !state.adminLoads[name])) {
     root.innerHTML = renderAdminLoading(state.adminTab);
@@ -634,7 +669,7 @@ function renderAdminTab() {
     return;
   }
   if (state.adminTab === "categories") {
-    root.innerHTML = `<div class="admin-toolbar"><h2>Store categories</h2><div class="admin-toolbar-actions"><button class="button button-outline button-small" data-action="seed-categories">Add requested categories</button><button class="button button-small" data-action="new-category">Add category</button></div></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Description</th><th>Display order</th><th>Status</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.active === false ? "Inactive" : "Active"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
+    root.innerHTML = `<div class="admin-toolbar"><h2>Store categories</h2><div class="admin-toolbar-actions"><button class="button button-outline button-small" data-action="seed-categories">Add women's categories</button><button class="button button-small" data-action="new-category">Add category</button></div></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Section</th><th>Description</th><th>Display order</th><th>Status</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(categorySections.find(([key]) => key === category.section)?.[1] || "Other collections")}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.active === false ? "Inactive" : "Active"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
     return;
   }
   if (state.adminTab === "orders") {
@@ -651,10 +686,35 @@ function renderAdminTab() {
     root.innerHTML = `<div class="admin-toolbar"><h2>Pre-order requests</h2></div>${state.preorders.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Request</th><th>Customer / contact</th><th>Product / variant</th><th>Qty</th><th>Total</th><th>Arrival</th><th>Status</th></tr></thead><tbody>${state.preorders.map(order => `<tr><td>${escapeHtml(order.requestNumber || order.id)}</td><td>${escapeHtml(order.customer?.name || "")}<br>${escapeHtml(order.customer?.email || "")}<br>${escapeHtml(order.customer?.phone || "")}<br>${order.customer?.deliveryRequired === false ? "Pickup" : `Delivery${order.customer?.deliveryZone ? ` · ${escapeHtml(order.customer.deliveryZone)}` : ""}${order.customer?.address ? `<br>${escapeHtml(order.customer.address)}` : ""}`}</td><td>${escapeHtml(order.productName)} · ${escapeHtml(order.size)} / ${escapeHtml(order.color)}</td><td>${order.quantity}</td><td>${money(order.total)}</td><td>${escapeHtml(order.expectedArrival || "Not set")}</td><td><select class="select preorder-status" data-preorder-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>Pre-order requests will appear here.</p></div>`}`;
     return;
   }
+  if (state.adminTab === "delivery") {
+    const delivery = state.settings.store?.deliverySettings || {};
+    const zones = Array.isArray(delivery.zones) ? delivery.zones : [];
+    const savedNumber = String(delivery.deliveryWhatsAppNumber || "");
+    root.innerHTML = `<div class="admin-toolbar"><h2>Delivery Settings</h2></div>
+      <form id="delivery-settings-form" class="settings-form">
+        <section class="settings-section">
+          <div class="settings-section-heading"><div><h3>Delivery WhatsApp contact</h3><p>Update this number whenever the delivery contact changes. Customers can use the current number after submitting a delivery order.</p></div></div>
+          <p class="delivery-current-number"><strong>Currently saved:</strong> ${savedNumber ? escapeHtml(savedNumber) : "No number saved yet"}</p>
+          <label class="form-field">Delivery man's WhatsApp number<input class="field" name="deliveryWhatsAppNumber" type="tel" inputmode="tel" autocomplete="tel" pattern="\\+[1-9][0-9]{7,14}" maxlength="16" placeholder="International format, e.g. +..." value="${escapeHtml(savedNumber)}" required></label>
+          <p class="modal-footnote">Enter an international number with a leading + and country code (E.164 format). Only administrators can save this setting.</p>
+        </section>
+        <section class="settings-section">
+          <div class="settings-section-heading"><div><h3>Gambia delivery locations and fees</h3><p>Customers select a location at checkout and see its delivery fee added to the order estimate.</p></div></div>
+          <div class="form-grid">
+            <label class="form-field">Default delivery fee (GMD, optional)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label>
+            <label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label>
+          </div>
+          <div id="delivery-zone-list">${(zones.length ? zones : [{}]).map(deliveryZoneSettingsRow).join("")}</div>
+          <button class="button button-outline button-small" type="button" data-action="add-delivery-zone">Add delivery location</button>
+          <p class="modal-footnote">Location fees override the default fee. If no locations are configured, checkout uses the default. Collection is always free.</p>
+        </section>
+        <div class="form-actions"><button class="button" type="submit">Save Changes</button></div>
+      </form>`;
+    return;
+  }
   if (state.adminTab === "settings") {
     const settings = state.settings.store || {};
     const homepage = settings.homepage || {};
-    const delivery = settings.deliverySettings || {};
     const social = settings.socialLinks || {};
     const legacyBanner = {
       enabled: homepage.bannerEnabled,
@@ -666,7 +726,6 @@ function renderAdminTab() {
     };
     const savedBanners = Array.isArray(homepage.banners) ? homepage.banners : [legacyBanner];
     const banners = Array.from({ length: 3 }, (_, index) => savedBanners[index] || {});
-    const zones = Array.isArray(delivery.zones) ? delivery.zones : [];
     root.innerHTML = `<div class="admin-toolbar"><h2>Store settings</h2></div>
       <form id="settings-form" class="settings-form">
         <div class="form-grid">
@@ -682,16 +741,6 @@ function renderAdminTab() {
           <label class="form-field full">Available payment methods (comma separated)<input class="field" name="paymentMethods" value="${escapeHtml(settings.availablePaymentMethods?.length ? settings.availablePaymentMethods.join(", ") : "WhatsApp, Wave")}"></label>
           <p class="form-field full modal-footnote">WhatsApp and Wave appear at checkout only when enabled here and their account/payment link is configured. Wave remains unavailable until its link is added.</p>
         </div>
-        <section class="settings-section">
-          <div class="settings-section-heading"><div><h3>Delivery areas and fees</h3><p>Customers choose their area at checkout and see its fee estimate.</p></div></div>
-          <div class="form-grid">
-            <label class="form-field">Default delivery fee (GMD, optional)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label>
-            <label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label>
-          </div>
-          <div id="delivery-zone-list">${(zones.length ? zones : [{}]).map(deliveryZoneSettingsRow).join("")}</div>
-          <button class="button button-outline button-small" type="button" data-action="add-delivery-zone">Add delivery area</button>
-          <p class="modal-footnote">Area-specific fees take priority over the default. Leave areas empty to use one default fee. Pickup is always free.</p>
-        </section>
         <section class="settings-section">
           <div class="settings-section-heading"><div><h3>Homepage promotional banners</h3><p>Manage the existing banner and two additional banners from here.</p></div></div>
           <div class="promo-settings-grid">${banners.map((banner, index) => promotionalBannerSettings(banner, index)).join("")}</div>
@@ -710,7 +759,7 @@ function openProductForm(product = null) {
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <form id="product-form" data-product-id="${escapeHtml(p.id || "")}"><div class="form-grid">
       <label class="form-field">Product name<input class="field" name="name" required value="${escapeHtml(p.name)}"></label><label class="form-field">Price (GMD)<input class="field" name="price" type="number" min="0" step="0.01" required value="${escapeHtml(p.price)}"></label>
-      <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${state.adminCategories.map(item => `<option value="${escapeHtml(item.id)}" ${p.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
+      <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${categoryOptionGroups(state.adminCategories, p.categoryId)}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
       <div class="form-field full"><span>Product images — enter paths to images committed to the website repository (e.g. assets/products/black-tshirt.jpg)</span><div id="product-images">${(p.images || []).map(image => `<div class="image-path-row" style="display:flex;gap:6px;margin:6px 0"><input class="field image-path" value="${escapeHtml(image)}" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button></div>`).join("")}</div><div class="form-actions"><button class="button button-outline button-small" type="button" data-action="add-image-path">Add image path</button></div><div class="file-preview" id="image-previews"></div></div>
@@ -756,7 +805,7 @@ function imageReferenceLoads(src) {
 }
 
 function openCategoryForm(category = null) {
-  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div><form id="category-form" data-category-id="${escapeHtml(category?.id || "")}"><label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label><label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label><div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div><label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label><label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder || 0)}"></label><label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label><div class="form-actions"><button class="button">Save category</button></div></form></section></div>`;
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div><form id="category-form" data-category-id="${escapeHtml(category?.id || "")}"><label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label><label class="form-field" style="margin-top:12px">Store section<select class="select" name="section">${categorySections.map(([section, label]) => `<option value="${section}" ${(category?.section || "other") === section ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label><label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label><div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div><label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label><label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder || 0)}"></label><label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label><div class="form-actions"><button class="button">Save category</button></div></form></section></div>`;
 }
 
 function updateMenu() {
@@ -849,6 +898,7 @@ function updateCheckoutDelivery() {
 
 async function submitCheckout(form) {
   if (!state.auth.user) throw new Error("Please sign in before checkout.");
+  if (!state.auth.user.emailVerified) throw new Error("Verify your email address before submitting an order.");
   const data = new FormData(form);
   const deliveryRequired = data.get("deliveryRequired") === "yes";
   const paymentMethod = String(data.get("paymentMethod") || "").trim();
@@ -890,7 +940,11 @@ async function submitCheckout(form) {
       : paymentMethod === "WhatsApp"
         ? whatsappMessageLink(`Hello Two Twenty, I have submitted order ${response?.orderNumber || ""} for review.`)
         : paymentMethod === "Wave" ? secureExternalLink(state.settings.store?.socialLinks?.wavePaymentUrl) : "";
-    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p>${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentMethod === "Wave" ? "Continue to Wave" : "Continue on WhatsApp"}</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
+    const deliveryLink = !preorderItems.length && deliveryRequired ? deliveryWhatsAppLink(response?.orderNumber || "") : "";
+    const totalMessage = !preorderItems.length
+      ? `<p class="order-total-confirmation">${response?.total == null ? "Delivery fee and final total will be confirmed by the store." : `Server-calculated total: ${money(response.total)} (delivery: ${money(response.deliveryFee)}).`}</p>`
+      : "";
+    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p>${!preorderItems.length ? `<p class="modal-footnote">Order ${escapeHtml(response?.orderNumber || "")}</p>` : ""}${totalMessage}${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentMethod === "Wave" ? "Continue to Wave" : "Continue on WhatsApp"}</a>` : ""}${deliveryLink ? `<a class="button button-outline" href="${escapeHtml(deliveryLink)}" target="_blank" rel="noopener noreferrer">Message delivery on WhatsApp</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
     notify("Your order request was submitted.", "success");
   } finally {
     state.isSubmittingOrder = false;
@@ -1010,6 +1064,20 @@ document.addEventListener("click", async event => {
       try { await logoutCustomer(); overlay.innerHTML = ""; notify("You have signed out.", "success"); }
       catch (error) { showError(error); }
     });
+  } else if (action === "resend-verification") {
+    await withLoading(actionElement, "Sending email…", async () => {
+      try { await resendVerificationEmail(); notify("Verification email sent. Check your inbox.", "success"); }
+      catch (error) { showError(error); }
+    });
+  } else if (action === "check-email-verification") {
+    await withLoading(actionElement, "Checking…", async () => {
+      try {
+        state.auth.user = await refreshEmailVerification();
+        updateMenu();
+        notify("Email verified. You can now submit an order.", "success");
+        checkoutModal();
+      } catch (error) { showError(error); }
+    });
   } else if (action === "orders") { document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }); }
   else if (action === "new-product") openProductForm();
   else if (action === "new-category") openCategoryForm();
@@ -1019,17 +1087,21 @@ document.addEventListener("click", async event => {
     actionElement.closest("[data-delivery-zone-row]")?.remove();
   }
   else if (action === "seed-categories") {
-    const defaults = ["T-Shirts", "Pants", "Underwear", "Hoodies and Jumpers", "Sweaters", "Headwear", "Shorts", "Jeans", "Shirts", "Crop Tops"];
-    const existing = new Set(state.adminCategories.map(category => category.name.trim().toLowerCase()));
-    const missing = defaults.filter(name => !existing.has(name.toLowerCase()));
-    if (!missing.length) { notify("All requested categories already exist.", "success"); return; }
-    await withLoading(actionElement, "Adding categories…", async () => {
+    const existing = new Map(state.adminCategories.map(category => [category.name.trim().toLowerCase(), category]));
+    const missing = WOMENS_CATEGORIES.filter(item => !existing.has(item.name.toLowerCase()));
+    const needingSection = WOMENS_CATEGORIES.filter(item => existing.has(item.name.toLowerCase()) && existing.get(item.name.toLowerCase()).section !== item.section);
+    if (!missing.length && !needingSection.length) { notify("All women's categories already exist.", "success"); return; }
+    await withLoading(actionElement, "Updating categories…", async () => {
       try {
         const nextOrder = Math.max(-1, ...state.adminCategories.map(category => Number(category.displayOrder || 0)));
-        for (const [index, name] of missing.entries()) {
-          await saveCategory({ name, active: true, displayOrder: nextOrder + index + 1 }, state.auth.isAdmin);
-        }
-        notify("Requested categories added.", "success");
+        await Promise.all([
+          ...missing.map((item, index) => saveCategory({ ...item, active: true, displayOrder: nextOrder + index + 1 }, state.auth.isAdmin)),
+          ...needingSection.map(item => {
+            const category = existing.get(item.name.toLowerCase());
+            return saveCategory({ ...category, ...item, id: category.id }, state.auth.isAdmin);
+          })
+        ]);
+        notify(`${missing.length} women's categories added; ${needingSection.length} existing categories organized.`, "success");
       } catch (error) { showError(error); }
     });
   } else if (action === "save-product") {
@@ -1246,6 +1318,7 @@ document.addEventListener("submit", async event => {
       : form.id === "product-form" ? "Saving product…"
         : form.id === "category-form" ? "Saving category…"
           : form.id === "settings-form" ? "Saving settings…"
+            : form.id === "delivery-settings-form" ? "Saving delivery settings…"
             : "Updating profile…";
   const restoreLoading = beginLoading(submitButton, loadingLabel);
   form.setAttribute("aria-busy", "true");
@@ -1260,7 +1333,7 @@ document.addEventListener("submit", async event => {
       } else if (title === "Create your account") {
         await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
         overlay.innerHTML = "";
-        notify("Your account has been created.", "success");
+        notify("Account created. Check your inbox and verify your email before placing an order.", "success", 6500);
       } else {
         await loginCustomer(data.get("email"), data.get("password"));
         overlay.innerHTML = "";
@@ -1279,23 +1352,11 @@ document.addEventListener("submit", async event => {
       notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
     } else if (form.id === "category-form") {
       const data = new FormData(form);
-      await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
+      await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), section: data.get("section"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
       overlay.innerHTML = "";
       notify("Category saved.", "success");
     } else if (form.id === "settings-form") {
       const data = new FormData(form);
-      const deliveryFee = data.get("deliveryFee");
-      if (deliveryFee !== "" && (!Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0)) throw new Error("Enter a non-negative delivery fee or leave the field empty.");
-      const deliveryZones = [...form.querySelectorAll("[data-delivery-zone-row]")].map(row => ({
-        name: row.querySelector("[data-delivery-zone-name]").value.trim(),
-        feeValue: row.querySelector("[data-delivery-zone-fee]").value.trim()
-      })).filter(zone => zone.name || zone.feeValue);
-      if (deliveryZones.some(zone => !zone.name || zone.name.length > 120 || !zone.feeValue || !Number.isFinite(Number(zone.feeValue)) || Number(zone.feeValue) < 0)) {
-        throw new Error("Each delivery area needs a name of 120 characters or fewer and a valid non-negative fee.");
-      }
-      if (new Set(deliveryZones.map(zone => zone.name.toLowerCase())).size !== deliveryZones.length) {
-        throw new Error("Each delivery area must have a unique name.");
-      }
       const banners = Array.from({ length: 3 }, (_, index) => ({
         enabled: data.has(`banner${index}Enabled`),
         eyebrow: data.get(`banner${index}Eyebrow`) || "",
@@ -1315,12 +1376,32 @@ document.addEventListener("submit", async event => {
         wavePaymentUrl: data.get("wavePaymentUrl"),
         announcement: data.get("announcement") || "",
         paymentMethods: data.get("paymentMethods") || "",
-        deliveryInstructions: data.get("deliveryInstructions") || "",
-        deliveryFee: data.get("deliveryFee") || "",
-        deliveryZones: deliveryZones.map(zone => ({ name: zone.name, fee: Number(zone.feeValue) })),
         banners
       }, state.auth.isAdmin);
       notify("Store settings saved.", "success");
+    } else if (form.id === "delivery-settings-form") {
+      const data = new FormData(form);
+      const deliveryFee = data.get("deliveryFee");
+      if (deliveryFee !== "" && (!Number.isFinite(Number(deliveryFee)) || Number(deliveryFee) < 0)) {
+        throw new Error("Enter a non-negative default delivery fee or leave the field empty.");
+      }
+      const deliveryZones = [...form.querySelectorAll("[data-delivery-zone-row]")].map(row => ({
+        name: row.querySelector("[data-delivery-zone-name]").value.trim(),
+        feeValue: row.querySelector("[data-delivery-zone-fee]").value.trim()
+      })).filter(zone => zone.name || zone.feeValue);
+      if (deliveryZones.some(zone => !zone.name || zone.name.length > 120 || !zone.feeValue || !Number.isFinite(Number(zone.feeValue)) || Number(zone.feeValue) < 0)) {
+        throw new Error("Each delivery location needs a name of 120 characters or fewer and a valid non-negative fee.");
+      }
+      if (new Set(deliveryZones.map(zone => zone.name.toLowerCase())).size !== deliveryZones.length) {
+        throw new Error("Each delivery location must have a unique name.");
+      }
+      await saveDeliverySettings({
+        deliveryWhatsAppNumber: data.get("deliveryWhatsAppNumber"),
+        deliveryFee: data.get("deliveryFee") || "",
+        deliveryInstructions: data.get("deliveryInstructions") || "",
+        deliveryZones: deliveryZones.map(zone => ({ name: zone.name, fee: Number(zone.feeValue) }))
+      }, state.auth.isAdmin);
+      notify("Delivery settings saved.", "success");
     } else if (form.id === "checkout-form") await submitCheckout(form);
     else if (form.id === "profile-form") {
       const data = new FormData(form);
@@ -1436,7 +1517,7 @@ watchCatalog({
     renderSocialLinks();
     state.adminLoads.settings = true;
     delete state.adminErrors.settings;
-    if (state.route === "admin" && state.adminTab === "settings") renderAdminTab();
+    if (state.route === "admin" && ["settings", "delivery"].includes(state.adminTab)) renderAdminTab();
     updateCatalogLoad("settings", fromCache);
   },
   onError(error, collectionName) {
@@ -1448,7 +1529,7 @@ watchCatalog({
         state.adminErrors.settings = errorMessageForUser(error);
       }
       renderCatalogGate(state.route);
-      if (collectionName === "settings" && state.route === "admin" && state.adminTab === "settings") renderAdminTab();
+      if (collectionName === "settings" && state.route === "admin" && ["settings", "delivery"].includes(state.adminTab)) renderAdminTab();
     }
     else notify("Connection issue: live store data may be out of date.", "error", 6000);
   }

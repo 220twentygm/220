@@ -37,6 +37,14 @@ function requireUser(request) {
   return request.auth.uid;
 }
 
+function requireVerifiedUser(request) {
+  const uid = requireUser(request);
+  if (request.auth.token.email_verified !== true) {
+    throw new HttpsError("failed-precondition", "Verify your email address before submitting an order. Open the verification link we sent, then try again.");
+  }
+  return uid;
+}
+
 async function requireAdmin(uid) {
   const admin = await db.doc(`admins/${uid}`).get();
   if (!admin.exists || admin.data().role !== "admin") {
@@ -91,7 +99,7 @@ function isHttpsLink(value) {
 }
 
 exports.createOrder = onCall(async request => {
-  const uid = requireUser(request);
+  const uid = requireVerifiedUser(request);
   const customer = validateCustomer(request.data?.customer);
   const requested = validateItems(request.data?.items);
   const requestId = String(request.data?.requestId || "");
@@ -207,7 +215,7 @@ exports.createOrder = onCall(async request => {
 });
 
 exports.createPreorder = onCall(async request => {
-  const uid = requireUser(request);
+  const uid = requireVerifiedUser(request);
   const customer = validateCustomer(request.data?.customer);
   const requested = validateItems(request.data?.items);
   const requestId = String(request.data?.requestId || "");

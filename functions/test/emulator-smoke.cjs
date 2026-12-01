@@ -5,6 +5,7 @@ process.env.FIRESTORE_EMULATOR_HOST = firestoreHost;
 
 const assert = require("node:assert/strict");
 const { initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
 initializeApp({ projectId: "demo-twotwenty" });
@@ -19,6 +20,20 @@ async function createAuthUser(email) {
   const result = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(result));
   return result;
+}
+
+async function verifyAuthUser(user) {
+  await getAuth().updateUser(user.localId, { emailVerified: true });
+  const signInResponse = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: user.email, password: "TestPass123!", returnSecureToken: true })
+  });
+  const signInResult = await signInResponse.json();
+  if (!signInResponse.ok) throw new Error(JSON.stringify(signInResult));
+  const tokenPayload = JSON.parse(Buffer.from(signInResult.idToken.split(".")[1], "base64url").toString("utf8"));
+  assert.equal(tokenPayload.email_verified, true, "verified test customer should receive an email-verified auth token");
+  return signInResult;
 }
 
 async function callFunction(name, data, token) {
@@ -55,7 +70,8 @@ function variantFields(stock) {
 
 async function main() {
   const adminUser = await createAuthUser("admin@example.test");
-  const customer = await createAuthUser("customer@example.test");
+  const unverifiedCustomer = await createAuthUser("unverified-customer@example.test");
+  const customer = await verifyAuthUser(await createAuthUser("customer@example.test"));
   const otherCustomer = await createAuthUser("other-customer@example.test");
   await db.doc(`admins/${adminUser.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
   await db.doc("settings/store").set({
@@ -106,6 +122,12 @@ async function main() {
     body: JSON.stringify({ fields: { role: { stringValue: "admin" } } })
   });
   assert.equal(forbiddenAdminWrite.status, 403, "customers cannot grant themselves admin access");
+  const forbiddenSettingsWrite = await fetch(`${firestoreApi}/settings/store`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
+    body: JSON.stringify({ fields: { deliverySettings: { mapValue: { fields: { deliveryWhatsAppNumber: { stringValue: "+2201234567" } } } } } })
+  });
+  assert.equal(forbiddenSettingsWrite.status, 403, "customers cannot change the delivery WhatsApp setting");
   const savedProductWrite = await fetch(`${firestoreApi}:commit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
@@ -181,6 +203,14 @@ async function main() {
     subtotal: 0,
     total: 0
   };
+  await assert.rejects(
+    callFunction("createOrder", { ...orderData, requestId: "smoke-order-unverified-0001" }, unverifiedCustomer.idToken),
+    /Verify your email address/
+  );
+  await assert.rejects(
+    callFunction("createPreorder", { ...orderData, requestId: "smoke-preorder-unverified-0001" }, unverifiedCustomer.idToken),
+    /Verify your email address/
+  );
   const first = await callFunction("createOrder", orderData, customer.idToken);
   const duplicate = await callFunction("createOrder", orderData, customer.idToken);
   assert.equal(duplicate.orderId, first.orderId, "same request ID must return the original order");

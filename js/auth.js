@@ -1,4 +1,4 @@
-import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile } from "firebase/auth";
+import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendEmailVerification, sendPasswordResetEmail, updateProfile, reload } from "firebase/auth";
 import { collection, deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
@@ -33,12 +33,31 @@ export async function registerCustomer({ name, email, phone, password }) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  try {
+    await sendEmailVerification(result.user);
+  } catch {
+    throw new Error("Your account was created, but we couldn't send the verification email. Sign in and request a new verification email.");
+  }
   return result.user;
 }
 
 export async function loginCustomer(email, password) {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
   return result.user;
+}
+
+export async function resendVerificationEmail() {
+  if (!auth.currentUser) throw new Error("Sign in before requesting an email verification link.");
+  if (auth.currentUser.emailVerified) throw new Error("Your email address is already verified.");
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function refreshEmailVerification() {
+  if (!auth.currentUser) throw new Error("Sign in again before checking email verification.");
+  await reload(auth.currentUser);
+  await auth.currentUser.getIdToken(true);
+  if (!auth.currentUser.emailVerified) throw new Error("Your email address isn't verified yet. Open the link in your inbox, then try again.");
+  return auth.currentUser;
 }
 
 export function logoutCustomer() {

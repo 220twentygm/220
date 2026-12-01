@@ -68,15 +68,49 @@ export async function saveCategory(category, isAdmin) {
   if (!name) throw new Error("Enter a category name.");
   const image = String(category.image || "").trim();
   if (image && !repositoryImagePath(image)) throw new Error("Use a repository image path such as assets/products/category.jpg.");
+  const sections = new Set(["women-clothing", "women-accessories", "women-footwear", "other"]);
+  const section = sections.has(category.section) ? category.section : "other";
   const id = category.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
   const snapshot = await getDoc(doc(db, "categories", id));
   await setDoc(doc(db, "categories", id), {
     name,
+    section,
     image,
     description: String(category.description || "").trim(),
     active: category.active !== false,
     displayOrder: Number.isInteger(Number(category.displayOrder)) ? Number(category.displayOrder) : 0,
     ...(snapshot.exists() ? {} : { createdAt: serverTimestamp() }),
+    updatedAt: serverTimestamp()
+  }, { merge: true });
+}
+
+export async function saveDeliverySettings(settings, isAdmin) {
+  requireAdmin(isAdmin);
+  const phone = String(settings.deliveryWhatsAppNumber || "").trim();
+  if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+    throw new Error("Enter the delivery WhatsApp number in international E.164 format, starting with + and a country code.");
+  }
+  const zones = (Array.isArray(settings.deliveryZones) ? settings.deliveryZones : []).map(zone => ({
+    name: String(zone.name || "").trim(),
+    fee: Number(zone.fee)
+  }));
+  if (zones.some(zone => !zone.name || zone.name.length > 120 || !Number.isFinite(zone.fee) || zone.fee < 0)) {
+    throw new Error("Every delivery area needs a name of 120 characters or fewer and a valid non-negative fee.");
+  }
+  if (new Set(zones.map(zone => zone.name.toLowerCase())).size !== zones.length) {
+    throw new Error("Each delivery area must have a unique name.");
+  }
+  const deliveryFee = settings.deliveryFee === "" || settings.deliveryFee == null ? null : Number(settings.deliveryFee);
+  if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
+    throw new Error("Enter a non-negative default delivery fee or leave the field empty.");
+  }
+  await setDoc(doc(db, "settings", "store"), {
+    deliverySettings: {
+      deliveryWhatsAppNumber: phone,
+      deliveryFee,
+      instructions: String(settings.deliveryInstructions || "").trim(),
+      zones
+    },
     updatedAt: serverTimestamp()
   }, { merge: true });
 }
@@ -88,17 +122,6 @@ export async function removeCategory(categoryId, isAdmin) {
 
 export async function saveSettings(settings, isAdmin) {
   requireAdmin(isAdmin);
-  const zones = (Array.isArray(settings.deliveryZones) ? settings.deliveryZones : []).map(zone => ({
-    name: String(zone.name || "").trim(),
-    fee: Number(zone.fee)
-  }));
-  const zoneNames = zones.map(zone => zone.name.toLowerCase());
-  if (zones.some(zone => !zone.name || zone.name.length > 120 || !Number.isFinite(zone.fee) || zone.fee < 0)) {
-    throw new Error("Every delivery area needs a name of 120 characters or fewer and a valid non-negative fee.");
-  }
-  if (new Set(zoneNames).size !== zoneNames.length) {
-    throw new Error("Each delivery area must have a unique name.");
-  }
   const banners = (Array.isArray(settings.banners) ? settings.banners : [{
     enabled: settings.bannerEnabled,
     eyebrow: settings.bannerEyebrow,
@@ -122,11 +145,6 @@ export async function saveSettings(settings, isAdmin) {
     currency: String(settings.currency || "GMD").trim(),
     country: String(settings.country || "The Gambia").trim(),
     whatsappNumber: String(settings.whatsappNumber || "").trim(),
-    deliverySettings: {
-      deliveryFee: settings.deliveryFee === "" || settings.deliveryFee == null ? null : Number(settings.deliveryFee),
-      instructions: String(settings.deliveryInstructions || "").trim(),
-      zones
-    },
     socialLinks: {
       whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
       tiktokUrl: secureLink(settings.tiktokUrl, "TikTok"),
