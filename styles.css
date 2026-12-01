@@ -236,6 +236,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .saved-product-row p { margin: 5px 0; color: var(--muted); }
 .form-actions { display: flex; gap: 9px; margin-top: 18px; }
 .form-actions .button { flex: 1; }
+.auth-provider-options { margin-top: 16px; }
+.auth-divider { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; color: var(--muted); font-size: 10px; }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.auth-google-button { width: 100%; gap: 10px; text-transform: none; letter-spacing: 0; font-size: 12px; }
+.auth-google-button svg { width: 18px; height: 18px; flex: 0 0 18px; }
 .modal-footnote { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .order-card { padding: 16px 0; border-bottom: 1px solid var(--line); font-size: 11px; }
 .order-card-head { display: flex; justify-content: space-between; gap: 12px; }
@@ -301,6 +306,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .hidden-badge { color: #8c4a31; }
 .verification-notice { display: grid; justify-items: start; gap: 9px; padding: 14px; margin: 14px 0; border: 1px solid var(--line); background: var(--wash); }
 .verification-notice p { margin: 0; font-size: 12px; }
+.email-verification-panel { width: 100%; gap: 14px; padding: 18px; border-radius: 8px; background: #fff; }
+.email-verification-panel > p { line-height: 1.65; }
+.email-verification-actions { display: flex; flex-wrap: wrap; gap: 9px; width: 100%; }
+.email-verification-actions .button { flex: 1 1 150px; }
+.email-verification-message { color: var(--muted); font-size: 11px !important; line-height: 1.5; }
+.email-verification-message:empty { display: none; }
+.email-verified-status { margin: 14px 0; padding: 12px 14px; border: 1px solid #dce5dc; border-radius: 7px; background: #f6f9f6; color: #263d30; font-size: 12px; }
 .delivery-current-number { margin: 0; padding: 12px 14px; border: 1px solid var(--line); background: var(--wash); font-size: 12px; }
 .order-total-confirmation { font-size: 13px; font-weight: 500; }
 @media (max-width: 900px) {
@@ -314,6 +326,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .promo-banners { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .promo-settings-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .brand-story { padding-left: 6%; padding-right: 6%; }
+}
+@media (max-width: 480px) {
+  .email-verification-panel { padding: 14px; }
+  .email-verification-actions .button { flex-basis: 100%; }
 }
 @media (min-width: 641px) and (max-width: 760px) {
   .site-header { grid-template-columns: auto 1fr auto; padding: 0 3%; }

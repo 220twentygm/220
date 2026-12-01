@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test:wave": "node functions/test/wave-verification.cjs",
     "test:firebase": "firebase emulators:exec --project demo-twotwenty --only auth,firestore,functions \"node functions/test/emulator-smoke.cjs\""
   },
   "dependencies": {

@@ -1,5 +1,5 @@
-import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendEmailVerification, sendPasswordResetEmail, updateProfile, reload } from "firebase/auth";
-import { collection, deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, signOut, sendEmailVerification as sendFirebaseEmailVerification, sendPasswordResetEmail, updateProfile, reload } from "firebase/auth";
+import { collection, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
 export function watchAuth(callback) {
@@ -33,11 +33,6 @@ export async function registerCustomer({ name, email, phone, password }) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
-  try {
-    await sendEmailVerification(result.user);
-  } catch {
-    throw new Error("Your account was created, but we couldn't send the verification email. Sign in and request a new verification email.");
-  }
   return result.user;
 }
 
@@ -46,17 +41,47 @@ export async function loginCustomer(email, password) {
   return result.user;
 }
 
-export async function resendVerificationEmail() {
+async function ensureCustomerProfile(user) {
+  if (!user.email) throw new Error("Google did not provide an email address. Try another sign-in method.");
+  const userRef = doc(db, "users", user.uid);
+  const fullName = user.displayName?.trim() || user.email.split("@")[0] || "Two Twenty customer";
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(userRef);
+    if (snapshot.exists()) return;
+    transaction.set(userRef, {
+      uid: user.uid,
+      fullName,
+      email: user.email,
+      phone: "",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  });
+}
+
+export async function loginWithGoogle() {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  const result = await signInWithPopup(auth, provider);
+  await ensureCustomerProfile(result.user);
+  return result.user;
+}
+
+export async function sendCustomerVerificationEmail() {
   if (!auth.currentUser) throw new Error("Sign in before requesting an email verification link.");
-  if (auth.currentUser.emailVerified) throw new Error("Your email address is already verified.");
-  await sendEmailVerification(auth.currentUser);
+  const continueUrl = new URL(import.meta.env.BASE_URL, window.location.href).href;
+  await sendFirebaseEmailVerification(auth.currentUser, { url: continueUrl });
 }
 
 export async function refreshEmailVerification() {
   if (!auth.currentUser) throw new Error("Sign in again before checking email verification.");
   await reload(auth.currentUser);
   await auth.currentUser.getIdToken(true);
-  if (!auth.currentUser.emailVerified) throw new Error("Your email address isn't verified yet. Open the link in your inbox, then try again.");
+  if (!auth.currentUser.emailVerified) {
+    const error = new Error("Email verification is still pending. Open the verification link in your inbox, then try again.");
+    error.code = "auth/email-not-verified";
+    throw error;
+  }
   return auth.currentUser;
 }
 

@@ -1,7 +1,9 @@
 const messages = {
-  "auth/account-exists-with-different-credential": "An account already exists with a different sign-in method. Sign in using the method you used before.",
+  "auth/account-exists-with-different-credential": "An account with this email already uses a different sign-in method. Sign in with that method first; Google has not been linked.",
+  "auth/cancelled-popup-request": "Another sign-in window is already open. Complete it or try again.",
   "auth/credential-already-in-use": "This sign-in method is already linked to another account.",
   "auth/email-already-in-use": "An account with this email already exists. Sign in instead or use another email.",
+  "auth/email-not-verified": "Verification is still pending. Open the verification link in your inbox, then try again.",
   "auth/expired-action-code": "This password reset link has expired. Request a new one.",
   "auth/invalid-action-code": "This password reset link is invalid or has already been used. Request a new one.",
   "auth/invalid-credential": "The email or password doesn't match an account. Check your details or use Forgot password.",
@@ -9,10 +11,14 @@ const messages = {
   "auth/missing-email": "Enter your email address.",
   "auth/missing-password": "Enter your password.",
   "auth/network-request-failed": "We couldn't reach the sign-in service. Check your internet connection and try again.",
-  "auth/operation-not-allowed": "Email and password sign-in isn't enabled for this store yet. Contact the store administrator.",
+  "auth/operation-not-allowed": "This sign-in method isn't enabled for this store yet. Contact the store administrator.",
   "auth/over-quota": "The sign-in service is temporarily busy. Please try again later.",
+  "auth/popup-blocked": "Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.",
+  "auth/popup-closed-by-user": "Google sign-in was cancelled. Try again when you're ready.",
   "auth/too-many-requests": "There have been too many attempts. Wait a few minutes before trying again.",
   "auth/unauthorized-domain": "This website isn't authorized to sign in yet. Contact the store administrator.",
+  "auth/unauthorized-continue-uri": "This website address isn't authorized for verification links. Contact the store administrator.",
+  "auth/invalid-continue-uri": "The verification return address is invalid. Contact the store administrator.",
   "auth/user-disabled": "This account has been disabled. Contact the store administrator.",
   "auth/user-not-found": "The email or password doesn't match an account. Check your details or use Forgot password.",
   "auth/weak-password": "Choose a stronger password with at least 6 characters.",
@@ -35,6 +41,10 @@ const knownCallableCodes = new Set([
   "functions/invalid-argument",
   "functions/not-found",
   "functions/permission-denied",
+  "functions/resource-exhausted",
+  "functions/deadline-exceeded",
+  "functions/aborted",
+  "functions/unavailable",
   "functions/unauthenticated"
 ]);
 

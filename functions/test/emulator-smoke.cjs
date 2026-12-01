@@ -22,15 +22,20 @@ async function createAuthUser(email) {
   return result;
 }
 
-async function verifyAuthUser(user) {
-  await getAuth().updateUser(user.localId, { emailVerified: true });
+async function signInAuthUser(email) {
   const signInResponse = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: user.email, password: "TestPass123!", returnSecureToken: true })
+    body: JSON.stringify({ email, password: "TestPass123!", returnSecureToken: true })
   });
   const signInResult = await signInResponse.json();
   if (!signInResponse.ok) throw new Error(JSON.stringify(signInResult));
+  return signInResult;
+}
+
+async function verifyAuthUser(user) {
+  await getAuth().updateUser(user.localId, { emailVerified: true });
+  const signInResult = await signInAuthUser(user.email);
   const tokenPayload = JSON.parse(Buffer.from(signInResult.idToken.split(".")[1], "base64url").toString("utf8"));
   assert.equal(tokenPayload.email_verified, true, "verified test customer should receive an email-verified auth token");
   return signInResult;
@@ -69,16 +74,23 @@ function variantFields(stock) {
 }
 
 async function main() {
-  const adminUser = await createAuthUser("admin@example.test");
+  const adminUser = await verifyAuthUser(await createAuthUser("admin@example.test"));
+  const unverifiedAdmin = await createAuthUser("unverified-admin@example.test");
   const unverifiedCustomer = await createAuthUser("unverified-customer@example.test");
   const customer = await verifyAuthUser(await createAuthUser("customer@example.test"));
   const otherCustomer = await createAuthUser("other-customer@example.test");
+  const deliveryAgent = await verifyAuthUser(await createAuthUser("delivery-agent@example.test"));
+  const inactiveDeliveryAgent = await verifyAuthUser(await createAuthUser("inactive-delivery-agent@example.test"));
+  const wrongDeliveryAgent = await verifyAuthUser(await createAuthUser("wrong-delivery-agent@example.test"));
+  const unverifiedDeliveryAgent = await createAuthUser("unverified-delivery-agent@example.test");
   await db.doc(`admins/${adminUser.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
+  await db.doc(`admins/${unverifiedAdmin.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
   await db.doc("settings/store").set({
     currency: "GMD",
     availablePaymentMethods: ["Test method"],
     deliverySettings: { deliveryFee: 5, instructions: "" }
   });
+  await db.doc("settings/internal").set({ internalNote: "private" });
   await db.doc("products/smoke-product").set({
     name: "Smoke Product",
     description: "Local emulator test product",
@@ -101,8 +113,29 @@ async function main() {
   await db.doc("products/inactive-product").set({ name: "Inactive", active: false });
   await db.doc("categories/smoke-category").set({ name: "Visible category", active: true });
   await db.doc("categories/inactive-category").set({ name: "Inactive category", active: false });
+  await callFunction("saveDeliverySettings", {
+    deliveryWhatsAppNumber: "+2201234567",
+    deliveryFee: 5,
+    deliveryInstructions: "",
+    deliveryZones: [],
+    deliveryAgentUid: deliveryAgent.localId,
+    deliveryAgentEnabled: true
+  }, adminUser.idToken);
+  assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, true, "only the admin-configured verified account is enabled for delivery verification");
+  await db.doc(`deliveryAgents/${inactiveDeliveryAgent.localId}`).set({ active: false });
+  await db.doc(`deliveryAgents/${wrongDeliveryAgent.localId}`).set({ active: true });
+  await db.doc(`deliveryAgents/${unverifiedDeliveryAgent.localId}`).set({ active: true });
 
   const firestoreApi = `http://${firestoreHost}/v1/projects/demo-twotwenty/databases/(default)/documents`;
+  await db.doc(`users/${unverifiedCustomer.localId}`).set({
+    uid: unverifiedCustomer.localId,
+    fullName: "Unverified Customer",
+    email: unverifiedCustomer.email,
+    phone: "5550100",
+    emailVerified: false,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
   const publicProduct = await fetch(`${firestoreApi}/products/smoke-product`);
   assert.equal(publicProduct.status, 200, "public reads can access active products");
   const hiddenProduct = await fetch(`${firestoreApi}/products/inactive-product`);
@@ -110,6 +143,16 @@ async function main() {
   assert.equal((await fetch(`${firestoreApi}/categories/smoke-category`)).status, 200, "public reads can access active categories");
   assert.equal((await fetch(`${firestoreApi}/categories/inactive-category`)).status, 403, "public reads cannot access inactive categories");
   assert.equal((await fetch(`${firestoreApi}/settings/store`)).status, 200, "store settings are public-readable");
+  assert.equal((await fetch(`${firestoreApi}/settings/internal`)).status, 403, "public reads cannot access non-public settings");
+  assert.equal((await fetch(`${firestoreApi}/emailVerificationChallenges/${unverifiedCustomer.localId}`, {
+    headers: { authorization: `Bearer ${unverifiedCustomer.idToken}` }
+  })).status, 403, "customers cannot read legacy email challenge records");
+  const forgedEmailVerification = await fetch(`${firestoreApi}/users/${unverifiedCustomer.localId}?updateMask.fieldPaths=emailVerified`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${unverifiedCustomer.idToken}` },
+    body: JSON.stringify({ fields: { emailVerified: { booleanValue: true } } })
+  });
+  assert.equal(forgedEmailVerification.status, 403, "customers cannot change their own email verification status");
   const forbiddenOrderWrite = await fetch(`${firestoreApi}/orders?documentId=customer-direct-write`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
@@ -128,6 +171,29 @@ async function main() {
     body: JSON.stringify({ fields: { deliverySettings: { mapValue: { fields: { deliveryWhatsAppNumber: { stringValue: "+2201234567" } } } } } })
   });
   assert.equal(forbiddenSettingsWrite.status, 403, "customers cannot change the delivery WhatsApp setting");
+  assert.equal((await fetch(`${firestoreApi}/deliveryAgents/${deliveryAgent.localId}`, {
+    headers: { authorization: `Bearer ${customer.idToken}` }
+  })).status, 403, "customers cannot read delivery-agent authorization records");
+  await assert.rejects(
+    callFunction("saveDeliverySettings", {
+      deliveryWhatsAppNumber: "+2201234567",
+      deliveryFee: 5,
+      deliveryZones: [],
+      deliveryAgentUid: deliveryAgent.localId,
+      deliveryAgentEnabled: false
+    }, customer.idToken),
+    /administrator/
+  );
+  await assert.rejects(
+    callFunction("saveDeliverySettings", {
+      deliveryWhatsAppNumber: "+2201234567",
+      deliveryFee: 5,
+      deliveryZones: [],
+      deliveryAgentUid: deliveryAgent.localId,
+      deliveryAgentEnabled: true
+    }, unverifiedAdmin.idToken),
+    /Verify your email address/
+  );
   const savedProductWrite = await fetch(`${firestoreApi}:commit`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
@@ -211,17 +277,126 @@ async function main() {
     callFunction("createPreorder", { ...orderData, requestId: "smoke-preorder-unverified-0001" }, unverifiedCustomer.idToken),
     /Verify your email address/
   );
+  const continueUrl = "https://220twentygm.github.io/220/";
+  const verificationLink = await getAuth().generateEmailVerificationLink(unverifiedCustomer.email, { url: continueUrl });
+  const actionLink = new URL(verificationLink);
+  assert.equal(actionLink.searchParams.get("mode"), "verifyEmail", "Firebase generates its built-in email verification action");
+  assert.equal(actionLink.searchParams.get("continueUrl"), continueUrl, "the action returns to the GitHub Pages storefront");
+  const oobCode = actionLink.searchParams.get("oobCode");
+  assert.ok(oobCode, "Firebase verification link contains a one-time action code");
+  const applyActionResponse = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:update?key=fake-api-key`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ oobCode })
+  });
+  const applyActionResult = await applyActionResponse.json();
+  assert.equal(applyActionResponse.ok, true, JSON.stringify(applyActionResult));
+  assert.equal((await getAuth().getUser(unverifiedCustomer.localId)).emailVerified, true, "Firebase's action link updates the Auth account");
+  const refreshedLogin = await signInAuthUser(unverifiedCustomer.email);
+  const refreshedTokenPayload = JSON.parse(Buffer.from(refreshedLogin.idToken.split(".")[1], "base64url").toString("utf8"));
+  assert.equal(refreshedTokenPayload.email_verified, true, "email verification persists across a later sign-in");
+  const verifiedOrder = await callFunction("createOrder", {
+    ...orderData,
+    requestId: "smoke-order-after-email-link-verified-0001",
+    customer: { ...orderData.customer, email: unverifiedCustomer.email }
+  }, unverifiedCustomer.idToken);
+  assert.ok(verifiedOrder.orderId, "the server checks Firebase Auth after link verification, even with the original stale ID token");
+  assert.equal((await db.doc(`users/${unverifiedCustomer.localId}`).get()).data().emailVerified, false, "an untrusted profile flag does not control order eligibility");
+  await db.doc(`orders/${verifiedOrder.orderId}`).delete();
+
   const first = await callFunction("createOrder", orderData, customer.idToken);
   const duplicate = await callFunction("createOrder", orderData, customer.idToken);
   assert.equal(duplicate.orderId, first.orderId, "same request ID must return the original order");
+  assert.match(first.deliveryVerificationCode, /^[A-F0-9]{16}$/, "server creates a high-entropy delivery verification code");
+  assert.equal(duplicate.deliveryVerificationCode, first.deliveryVerificationCode, "idempotent order response preserves its delivery code");
   const pendingOrder = await db.doc(`orders/${first.orderId}`).get();
   assert.equal(pendingOrder.data().products[0].productPrice, 20, "order price must come from Firestore, not customer input");
   assert.equal(pendingOrder.data().subtotal, 40);
   assert.equal(pendingOrder.data().total, 45);
   assert.equal(pendingOrder.data().status, "Pending");
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "pending requests do not reserve confirmed stock");
+  await db.doc(`orders/${first.orderId}`).update({ deliveryVerificationCode: FieldValue.delete() });
+  const repairedLegacyOrder = await callFunction("createOrder", orderData, customer.idToken);
+  assert.match(repairedLegacyOrder.deliveryVerificationCode, /^[A-F0-9]{16}$/, "idempotent legacy orders receive a generated delivery code");
+  assert.equal((await db.doc(`orders/${first.orderId}`).get()).data().deliveryVerificationCode, repairedLegacyOrder.deliveryVerificationCode);
   const second = await callFunction("createOrder", { ...orderData, requestId: "smoke-order-request-0002" }, customer.idToken);
   assert.equal((await db.collection("orders").get()).size, 2, "duplicate submission must not create another order");
+  assert.notEqual(first.deliveryVerificationCode, second.deliveryVerificationCode, "different orders receive different delivery codes");
+  await db.doc("settings/store").update({ availablePaymentMethods: ["Test method", "Wave Link"] });
+  await assert.rejects(
+    callFunction("createOrder", {
+      ...orderData,
+      requestId: "smoke-order-manual-wave-link-missing-url",
+      paymentMethod: "Wave Link"
+    }, customer.idToken),
+    /manual Wave payment link is not configured/
+  );
+  await db.doc("settings/store").update({ "socialLinks.wavePaymentUrl": "https://pay.wave.com/example" });
+  const manualWaveOrder = await callFunction("createOrder", {
+    ...orderData,
+    requestId: "smoke-order-manual-wave-link-0001",
+    paymentMethod: "Wave Link"
+  }, customer.idToken);
+  const savedManualWaveOrder = (await db.doc(`orders/${manualWaveOrder.orderId}`).get()).data();
+  assert.equal(savedManualWaveOrder.paymentMethod, "Wave Link", "a configured manual Wave link can create a pending order");
+  assert.equal(savedManualWaveOrder.waveCheckoutSessionId, undefined, "manual Wave links do not create an API checkout session");
+  await db.doc(`orders/${manualWaveOrder.orderId}`).delete();
+  await db.doc("settings/store").update({
+    availablePaymentMethods: ["Test method"],
+    "socialLinks.wavePaymentUrl": FieldValue.delete()
+  });
+  await assert.rejects(
+    callFunction("amendOrder", { orderId: first.orderId, reason: "Unauthorized change", changes: { customerPhone: "5550101" } }, customer.idToken),
+    /administrator/
+  );
+
+  const amendment = await callFunction("amendOrder", {
+    orderId: first.orderId,
+    reason: "Customer corrected phone",
+    changes: { customerPhone: "5550101", customerNote: "Call on arrival" }
+  }, adminUser.idToken);
+  const amendedOrder = (await db.doc(`orders/${first.orderId}`).get()).data();
+  assert.equal(amendedOrder.customerPhone, "5550100", "amendments preserve original order fields");
+  assert.equal(amendedOrder.activeAmendment.changes.customerPhone, "5550101");
+  assert.equal(amendedOrder.total, 45, "customer-detail amendments cannot change the order total");
+  assert.equal(amendedOrder.amendmentHistory.length, 1, "approved amendments are retained in the order history");
+  const amendmentAudit = await fetch(`${firestoreApi}/orders/${first.orderId}/amendments/${amendment.amendmentId}`, {
+    headers: { authorization: `Bearer ${customer.idToken}` }
+  });
+  assert.equal(amendmentAudit.status, 200, "the order owner can read the amendment audit record");
+  const forbiddenAmendmentWrite = await fetch(`${firestoreApi}/orders/${first.orderId}/amendments/${amendment.amendmentId}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
+    body: JSON.stringify({ fields: { reason: { stringValue: "Forged" } } })
+  });
+  assert.equal(forbiddenAmendmentWrite.status, 403, "customers cannot alter amendment audit records");
+
+  const immutablePaidSnapshot = {
+    orderId: "paid-original-order",
+    orderNumber: "220-ORIGINAL-PAID-001",
+    customerUid: customer.localId,
+    products: [{ productId: "smoke-product", variantId: "m-black", quantity: 1, productPrice: 20, lineTotal: 20 }],
+    subtotal: 20,
+    deliveryFee: 5,
+    total: 25,
+    currency: "GMD",
+    paymentMethod: "Wave",
+    paymentStatus: "Paid"
+  };
+  await db.doc("orders/paid-original-order").set({
+    ...immutablePaidSnapshot,
+    status: "Pending",
+    originalPaidOrder: immutablePaidSnapshot
+  });
+  await callFunction("amendOrder", {
+    orderId: "paid-original-order",
+    reason: "Customer corrected delivery phone",
+    changes: { customerPhone: "5550199" }
+  }, adminUser.idToken);
+  const amendedPaidOrder = (await db.doc("orders/paid-original-order").get()).data();
+  assert.deepEqual(amendedPaidOrder.originalPaidOrder, immutablePaidSnapshot, "amending customer details preserves the original paid snapshot");
+  assert.equal(amendedPaidOrder.customerPhone, undefined, "amendments do not overwrite original paid-order fields");
+  assert.equal(amendedPaidOrder.activeAmendment.changes.customerPhone, "5550199");
 
   await callFunction("setOrderStatus", { orderId: first.orderId, status: "Confirmed" }, adminUser.idToken);
   const afterConfirmation = await db.doc("products/smoke-product").get();
@@ -251,7 +426,14 @@ async function main() {
   await callFunction("setOrderStatus", { orderId: pickup.orderId, status: "Cancelled" }, adminUser.idToken);
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "cancelling pickup restores stock");
   await db.doc("settings/store").update({
-    deliverySettings: { deliveryFee: 5, instructions: "", zones: [{ name: "Banjul", fee: 12.5 }] }
+    deliverySettings: {
+      deliveryWhatsAppNumber: "+2201234567",
+      deliveryFee: 5,
+      instructions: "",
+      zones: [{ name: "Banjul", fee: 12.5 }],
+      deliveryAgentUid: deliveryAgent.localId,
+      deliveryAgentEnabled: true
+    }
   });
   const zoneOrder = await callFunction("createOrder", {
     requestId: "smoke-order-zone-fee-0001",
@@ -276,8 +458,130 @@ async function main() {
     }, customer.idToken),
     /Choose a delivery area configured/
   );
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: first.orderNumber, code: first.deliveryVerificationCode }, customer.idToken),
+    /Authorized delivery account/
+  );
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, inactiveDeliveryAgent.idToken),
+    /Authorized delivery account/
+  );
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, wrongDeliveryAgent.idToken),
+    /Authorized delivery account/
+  );
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, unverifiedDeliveryAgent.idToken),
+    /Verify your email address/
+  );
+  await db.doc("settings/store").update({ "deliverySettings.deliveryAgentEnabled": false });
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, deliveryAgent.idToken),
+    /Authorized delivery account/
+  );
+  await db.doc("settings/store").update({ "deliverySettings.deliveryAgentEnabled": true });
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: first.orderNumber, code: "0000000000000000" }, deliveryAgent.idToken),
+    /incorrect/
+  );
+  const deliveryOrder = await callFunction("createOrder", {
+    requestId: "smoke-delivery-code-request-0001",
+    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test delivery address", deliveryRequired: true, deliveryZone: "Banjul" },
+    paymentMethod: "Test method",
+    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+  }, customer.idToken);
+  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Confirmed" }, adminUser.idToken);
+  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Processing" }, adminUser.idToken);
+  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Ready for Delivery" }, adminUser.idToken);
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", { orderNumber: deliveryOrder.orderNumber, code: "0000000000000000" }, deliveryAgent.idToken),
+    /incorrect/
+  );
+  const deliveryVerified = await callFunction("verifyDeliveryOrder", {
+    orderNumber: deliveryOrder.orderNumber,
+    code: deliveryOrder.deliveryVerificationCode
+  }, deliveryAgent.idToken);
+  assert.equal(deliveryVerified.verified, true);
+  const deliveredOrder = (await db.doc(`orders/${deliveryOrder.orderId}`).get()).data();
+  assert.equal(deliveredOrder.status, "Delivered");
+  assert.equal(deliveredOrder.deliveredBy, deliveryAgent.localId);
+  assert.equal(deliveredOrder.deliveryVerificationCode, undefined, "a used delivery code is removed");
+  assert.ok(deliveredOrder.deliveryVerificationUsedAt);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await assert.rejects(
+      callFunction("verifyDeliveryOrder", {
+        orderNumber: "220-UNKNOWN-0000000000000000",
+        code: "0000000000000000"
+      }, deliveryAgent.idToken),
+      /incorrect/
+    );
+  }
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", {
+      orderNumber: "220-UNKNOWN-0000000000000000",
+      code: "0000000000000000"
+    }, deliveryAgent.idToken),
+    /Too many verification attempts/
+  );
+  const replacementDeliveryAgent = await verifyAuthUser(await createAuthUser("replacement-delivery-agent@example.test"));
+  await callFunction("saveDeliverySettings", {
+    deliveryWhatsAppNumber: "+2201234567",
+    deliveryFee: 5,
+    deliveryInstructions: "",
+    deliveryZones: [{ name: "Banjul", fee: 12.5 }],
+    deliveryAgentUid: replacementDeliveryAgent.localId,
+    deliveryAgentEnabled: true
+  }, adminUser.idToken);
+  assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, false, "reassignment deactivates the previous delivery agent");
+  await assert.rejects(
+    callFunction("verifyDeliveryOrder", {
+      orderNumber: "220-UNKNOWN-0000000000000000",
+      code: "0000000000000000"
+    }, deliveryAgent.idToken),
+    /Authorized delivery account/
+  );
+  const replacementOrder = await callFunction("createOrder", {
+    requestId: "smoke-order-reassigned-delivery-agent-0001",
+    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test delivery address", deliveryRequired: true, deliveryZone: "Banjul" },
+    paymentMethod: "Test method",
+    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+  }, customer.idToken);
+  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Confirmed" }, adminUser.idToken);
+  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Processing" }, adminUser.idToken);
+  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Ready for Delivery" }, adminUser.idToken);
+  const replacementVerification = await callFunction("verifyDeliveryOrder", {
+    orderNumber: replacementOrder.orderNumber,
+    code: replacementOrder.deliveryVerificationCode
+  }, replacementDeliveryAgent.idToken);
+  assert.equal(replacementVerification.verified, true, "the newly configured active delivery agent can verify orders");
+  await db.doc("orders/open-wave-order").set({
+    orderId: "open-wave-order",
+    orderNumber: "220-OPEN-WAVE-0000000000000000",
+    customerUid: customer.localId,
+    paymentMethod: "Wave",
+    paymentStatus: "Unpaid",
+    waveCheckoutSessionId: "cos-openwave001",
+    waveCheckoutStatus: "Open",
+    status: "Pending",
+    subtotal: 20,
+    deliveryFee: 5,
+    total: 25,
+    products: [],
+    inventoryCommitted: false
+  });
+  await assert.rejects(
+    callFunction("setOrderStatus", { orderId: "open-wave-order", status: "Cancelled" }, adminUser.idToken),
+    /still open/
+  );
   await db.doc("settings/store").update({
-    deliverySettings: { deliveryFee: 5, instructions: "", zones: [] }
+    deliverySettings: {
+      deliveryWhatsAppNumber: "+2201234567",
+      deliveryFee: 5,
+      instructions: "",
+      zones: [],
+      deliveryAgentUid: replacementDeliveryAgent.localId,
+      deliveryAgentEnabled: true
+    }
   });
   const ownOrderRead = await fetch(`${firestoreApi}/orders/${first.orderId}`, {
     headers: { authorization: `Bearer ${customer.idToken}` }
@@ -344,7 +648,7 @@ async function main() {
   assert.equal(afterPreorderCancellation.data().preorderReserved, 0, "pre-order cancellation releases its reserved limit");
   assert.equal(afterPreorderCancellation.data().variants[0].stock, 3, "pre-orders do not mutate physical stock");
   assert.equal(preorderResult.requests.length, 1);
-  console.log("Admin product CRUD/stock, public product/category/settings rules, customer isolation, denied client writes, idempotency, atomic stock workflows, legacy status handling, and pre-orders passed.");
+  console.log("Firebase emulator checks passed: built-in email verification links, verified and unverified order gates, protected legacy challenge records; admin permissions, order ownership and amendments, delivery verification, idempotency, atomic stock workflows, and pre-orders.");
 }
 
 main().catch(error => {

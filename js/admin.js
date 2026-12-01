@@ -104,15 +104,15 @@ export async function saveDeliverySettings(settings, isAdmin) {
   if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
     throw new Error("Enter a non-negative default delivery fee or leave the field empty.");
   }
-  await setDoc(doc(db, "settings", "store"), {
-    deliverySettings: {
-      deliveryWhatsAppNumber: phone,
-      deliveryFee,
-      instructions: String(settings.deliveryInstructions || "").trim(),
-      zones
-    },
-    updatedAt: serverTimestamp()
-  }, { merge: true });
+  const callable = httpsCallable(functions, "saveDeliverySettings");
+  await callable({
+    deliveryWhatsAppNumber: phone,
+    deliveryFee,
+    deliveryInstructions: String(settings.deliveryInstructions || "").trim(),
+    deliveryZones: zones,
+    deliveryAgentUid: String(settings.deliveryAgentUid || "").trim(),
+    deliveryAgentEnabled: Boolean(settings.deliveryAgentEnabled)
+  });
 }
 
 export async function removeCategory(categoryId, isAdmin) {
@@ -151,6 +151,7 @@ export async function saveSettings(settings, isAdmin) {
       wavePaymentUrl: secureLink(settings.wavePaymentUrl, "Wave payment")
     },
     availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))],
+    waveCheckoutEnabled: Boolean(settings.waveCheckoutEnabled),
     homepage: {
       announcement: String(settings.announcement || "").trim(),
       banners,
@@ -182,6 +183,16 @@ export function watchCustomerOrders(uid, callback, onError) {
   return onSnapshot(queryRef, snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
+export function watchDeliveryAgent(uid, callback, onError) {
+  if (!firebaseReady || !uid) {
+    callback(false);
+    return () => {};
+  }
+  return onSnapshot(doc(db, "deliveryAgents", uid), snapshot => {
+    callback(snapshot.exists() && snapshot.data().active === true);
+  }, onError);
+}
+
 export function watchCustomerPreorders(uid, callback, onError) {
   if (!firebaseReady) {
     onError(new Error("Connect Firebase to view pre-orders."));
@@ -203,8 +214,31 @@ export async function updatePreorderStatus(preorderId, status, isAdmin) {
   await callable({ preorderId, status });
 }
 
+export async function saveOrderAmendment(orderId, changes, reason, isAdmin) {
+  requireAdmin(isAdmin);
+  const callable = httpsCallable(functions, "amendOrder");
+  return (await callable({ orderId, changes, reason })).data;
+}
+
+export async function verifyWavePayment(orderId) {
+  if (!functions || !auth.currentUser) throw new Error("Sign in before checking Wave payment status.");
+  const callable = httpsCallable(functions, "verifyWavePayment");
+  return (await callable({ orderId })).data;
+}
+
+export async function verifyDeliveryOrder(orderNumber, code) {
+  if (!functions || !auth.currentUser) throw new Error("Sign in with an authorized delivery account before verifying an order.");
+  const callable = httpsCallable(functions, "verifyDeliveryOrder");
+  return (await callable({ orderNumber, code })).data;
+}
+
 export async function submitOrder(order, preorder = false) {
   if (!functions || !auth.currentUser) throw new Error("Sign in and connect Firebase before placing an order.");
   const callable = httpsCallable(functions, preorder ? "createPreorder" : "createOrder");
-  return (await callable(order)).data;
+  const result = (await callable(order)).data;
+  if (!preorder && order.paymentMethod === "Wave") {
+    const checkout = httpsCallable(functions, "createWaveCheckoutSession");
+    return { ...result, ...(await checkout({ orderId: result.orderId })).data };
+  }
+  return result;
 }

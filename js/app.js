@@ -1,9 +1,9 @@
 import { firebaseReady } from "./firebase.ts";
-import { watchAuth, registerCustomer, loginCustomer, logoutCustomer, resetPassword, resendVerificationEmail, refreshEmailVerification, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
+import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, logoutCustomer, resetPassword, sendCustomerVerificationEmail, refreshEmailVerification, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, updateOrderStatus, updatePreorderStatus, submitOrder } from "./admin.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, updatePreorderStatus, saveOrderAmendment, verifyWavePayment, verifyDeliveryOrder, submitOrder } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -11,7 +11,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerPreordersReady: false, customerOrdersError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, categories: false, orders: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerPreordersReady: false, customerOrdersError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, categories: false, orders: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
 const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -372,7 +372,7 @@ function cartDrawer() {
 
 function authModal(mode = "signin") {
   if (!firebaseReady) {
-    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Account</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Customer accounts require Firebase Authentication. Add your Firebase configuration in <code>firebase-config.ts</code>, then enable Email/Password sign-in in Firebase Console.</p></section></div>`;
+    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Account</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Customer accounts require Firebase Authentication. Add your Firebase configuration in <code>firebase-config.ts</code>, then enable Email/Password and Google sign-in in Firebase Console.</p></section></div>`;
     return;
   }
   if (state.auth.user && mode !== "reset") { accountPage(); return; }
@@ -383,17 +383,20 @@ function authModal(mode = "signin") {
       <label class="form-field full">Email address<input class="field" name="email" type="email" autocomplete="email" required></label>
       ${mode !== "reset" ? `<label class="form-field full">Password<span class="password-field"><input class="field" name="password" type="password" minlength="6" autocomplete="${isRegister ? "new-password" : "current-password"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-pressed="false">Show</button></span></label>` : ""}
     </div><div class="form-actions"><button class="button" type="submit">${mode === "reset" ? "Send reset link" : isRegister ? "Create account" : "Sign in"}</button></div></form>
+    ${mode !== "reset" ? `<div class="auth-provider-options"><div class="auth-divider"><span>or</span></div><button class="button button-outline auth-google-button" type="button" data-action="google-signin"><svg aria-hidden="true" viewBox="0 0 48 48"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11c-.5 2.5-2 4.7-4.3 6.1v5.1h7c4.1-3.7 5.9-9 5.9-14.9z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.8l-7-5.1c-1.9 1.3-4 2-6.5 2-5 0-9.2-3.4-10.7-8h-7.2v5.2A20 20 0 0 0 24 44z"/><path fill="#FBBC05" d="M13.3 28.1a12 12 0 0 1 0-7.7v-5.2H6.1a20 20 0 0 0 0 18.1l7.2-5.2z"/><path fill="#EA4335" d="M24 12.4c3 0 5.7 1 7.8 3.1l5.8-5.8A19.4 19.4 0 0 0 24 4 20 20 0 0 0 6.1 15.2l7.2 5.2c1.5-4.6 5.7-8 10.7-8z"/></svg>Continue with Google</button></div>` : ""}
     ${mode === "signin" ? `<p class="modal-footnote"><button class="remove-link" data-action="forgot-password">Forgot password?</button><br>New here? <button class="remove-link" data-action="switch-register">Create an account</button></p>` : mode === "register" ? `<p class="modal-footnote">Already have an account? <button class="remove-link" data-action="switch-signin">Sign in</button></p>` : `<p class="modal-footnote">Remembered it? <button class="remove-link" data-action="switch-signin">Back to sign in</button></p>`}
     </section></div>`;
 }
 
 function accountPage() {
   const user = state.auth.user;
+  state.emailVerification.inCheckout = false;
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
-    ${!user.emailVerified ? `<div class="verification-notice"><p>Verify your email before placing an order.</p><button class="text-link" data-action="resend-verification">Resend verification email</button><button class="text-link" data-action="check-email-verification">I've verified</button></div>` : ""}
+    ${!user.emailVerified ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
     <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
+    ${state.auth.isDeliveryAgent ? `<section class="settings-section"><h3>Delivery verification</h3><p class="modal-footnote">Enter the order number and code provided by the customer. Successful verification marks the order delivered.</p><form id="delivery-verification-form" class="form-grid"><label class="form-field">Order number<input class="field" name="orderNumber" required autocomplete="off"></label><label class="form-field">Delivery code<input class="field" name="code" required minlength="16" maxlength="16" pattern="[A-Fa-f0-9]{16}" autocomplete="off"></label><div class="form-actions"><button class="button" type="submit">Verify delivery</button></div></form><div id="delivery-verification-result" role="status"></div></section>` : ""}
     <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
     ${state.auth.isAdmin ? `<p><a href="#admin" class="text-link" data-action="close-overlay">Open admin dashboard ↗</a></p>` : ""}
     <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
@@ -473,6 +476,8 @@ function renderCustomerProfile() {
 function startCustomerProfileWatch(uid) {
   state.stopCustomerProfile?.();
   state.stopCustomerProfile = null;
+  state.stopDeliveryAgent?.();
+  state.stopDeliveryAgent = null;
   state.customerProfileReady = false;
   state.customerProfileError = "";
   renderCustomerProfile();
@@ -536,9 +541,32 @@ function renderCustomerOrders() {
 
 function orderCard(order) {
   const items = order.products || order.items || [];
+  const amended = order.activeAmendment?.changes || {};
   const products = items.map(item => `${escapeHtml(item.productName || item.name)} (${escapeHtml(item.selectedSize || item.size)} / ${escapeHtml(item.selectedColor || item.color)}) × ${item.quantity}`).join("<br>");
-  const fulfilment = order.deliveryRequired === false || order.deliveryMethod === "Pickup" ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}${order.deliveryAddress ? ` · ${escapeHtml(order.deliveryAddress)}` : ""}`;
-  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>${fulfilment}<br>${products}</p></article>`;
+  const fulfilment = order.deliveryRequired === false || order.deliveryMethod === "Pickup" ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}${amended.deliveryAddress ?? order.deliveryAddress ? ` · ${escapeHtml(amended.deliveryAddress ?? order.deliveryAddress)}` : ""}`;
+  const paymentAction = order.paymentMethod === "Wave" && order.paymentStatus !== "Paid" && order.waveCheckoutSessionId
+    ? `<button class="button button-outline button-small" data-action="verify-wave-payment" data-order-id="${escapeHtml(order.id)}">Check Wave payment</button>`
+    : "";
+  const deliveryCode = order.deliveryRequired !== false && order.deliveryVerificationCode && !order.deliveryVerificationUsedAt
+    ? `<p class="modal-footnote"><strong>Delivery verification code:</strong> <code>${escapeHtml(order.deliveryVerificationCode)}</code><br>Share this code with the delivery person when your order arrives.</p>`
+    : order.deliveryVerificationUsedAt ? `<p class="modal-footnote">Delivery verified.</p>` : "";
+  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>Payment: ${escapeHtml(order.paymentStatus || "Unpaid")}<br>${fulfilment}<br>${products}</p>${deliveryCode}${paymentAction}</article>`;
+}
+
+function emailVerificationPanel() {
+  return `<section class="verification-notice email-verification-panel" aria-label="Email verification">
+    <p><strong>Verify your email before placing an order.</strong> Firebase will send a verification link to ${escapeHtml(state.auth.user?.email || "your account email")} using its default noreply sender. Open the link to confirm ownership of your email address.</p>
+    <div class="email-verification-actions">
+      <button class="button" type="button" data-action="send-email-verification">Verify My Email</button>
+      <button class="button button-outline" type="button" data-action="check-email-verification">I've Verified</button>
+    </div>
+    <p class="email-verification-message" data-email-verification-message role="status" aria-live="polite"></p>
+  </section>`;
+}
+
+function setEmailVerificationMessage(message) {
+  const output = document.querySelector("[data-email-verification-message]");
+  if (output) output.textContent = message;
 }
 
 function checkoutModal() {
@@ -549,27 +577,35 @@ function checkoutModal() {
     return;
   }
   if (!state.auth.user.emailVerified) {
-    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="verification-title" data-stop><div class="modal-title"><div><p class="section-kicker">Account verification</p><h2 id="verification-title">Verify your email</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="modal-footnote">We sent a verification link to ${escapeHtml(state.auth.user.email || "your email address")}. Open it before placing an order. You can resend the link or check again after verifying.</p><div class="form-actions"><button class="button" data-action="resend-verification">Resend verification email</button><button class="button button-outline" data-action="check-email-verification">I've verified</button></div></section></div>`;
+    state.emailVerification.inCheckout = true;
+    overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="verification-title" data-stop><div class="modal-title"><div><p class="section-kicker">Account verification</p><h2 id="verification-title">Verify your email</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="modal-footnote">A quick security check keeps your Two Twenty account and orders protected.</p>${emailVerificationPanel()}</section></div>`;
     return;
   }
+  state.emailVerification.inCheckout = false;
   const settings = state.settings.store || {};
   const zones = deliveryZones();
   const configuredMethods = Array.isArray(settings.availablePaymentMethods) ? settings.availablePaymentMethods : [];
-  const methods = [...new Set(["WhatsApp", "Wave", ...configuredMethods])];
+  const methods = [...new Set(["WhatsApp", "Wave", "Wave Link", ...configuredMethods])];
   const links = settings.socialLinks || {};
   const methodEnabled = method => configuredMethods.includes(method)
-    && (method === "WhatsApp" ? Boolean(secureExternalLink(links.whatsappUrl)) : method === "Wave" ? Boolean(secureExternalLink(links.wavePaymentUrl)) : true);
+    && (method === "WhatsApp" ? Boolean(secureExternalLink(links.whatsappUrl))
+      : method === "Wave" ? settings.waveCheckoutEnabled === true
+        : method === "Wave Link" ? Boolean(secureExternalLink(links.wavePaymentUrl))
+          : true);
   const canPay = methods.some(methodEnabled);
   const paymentOptions = methods.map(method => {
-    const url = method === "WhatsApp" ? secureExternalLink(links.whatsappUrl) : method === "Wave" ? secureExternalLink(links.wavePaymentUrl) : "";
     const enabled = methodEnabled(method);
-    const note = method === "Wave" && !url ? "Coming soon" : method === "WhatsApp" && !url ? "Link needed" : !enabled ? "Not enabled" : "";
-    return `<label class="payment-option ${enabled ? "" : "is-unavailable"}"><input type="radio" name="paymentMethod" value="${escapeHtml(method)}" ${enabled ? "required" : "disabled"}><span>${escapeHtml(method)}</span>${note ? `<small>${note}</small>` : ""}</label>`;
+    const note = method === "Wave" && !enabled ? "Server setup required"
+      : method === "Wave Link" ? enabled ? "Manual confirmation" : "Link needed"
+        : method === "WhatsApp" && !enabled ? "Link needed" : !enabled ? "Not enabled" : "";
+    const label = method === "Wave Link" ? "Wave (manual link)" : method;
+    return `<label class="payment-option ${enabled ? "" : "is-unavailable"}"><input type="radio" name="paymentMethod" value="${escapeHtml(method)}" ${enabled ? "required" : "disabled"}><span>${escapeHtml(label)}</span>${note ? `<small>${note}</small>` : ""}</label>`;
   }).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">${preorders ? "Pre-order request" : "Order request"}</p><h2 id="checkout-title">Your details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <div class="store-notice">Submitting this form records an order request only. It does not collect payment or confirm payment success.</div>
-    ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm fulfilment arrangements separately.</p>` : !canPay ? `<p class="modal-footnote">Payment is not ready yet. WhatsApp or Wave must be enabled in Store Settings with a valid account link.</p>` : ""}
+    ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm fulfilment arrangements separately.</p>` : !canPay ? `<p class="modal-footnote">Payment is not ready yet. Configure an available payment method in Store Settings.</p>` : ""}
+    ${!preorders && methodEnabled("Wave Link") ? `<p class="modal-footnote">Wave manual-link payments are not automatically matched or verified. Keep your order number and wait for Two Twenty to confirm payment.</p>` : ""}
     ${settings.deliverySettings?.instructions ? `<p class="modal-footnote">${escapeHtml(settings.deliverySettings.instructions)}</p>` : ""}
     <form id="checkout-form" data-preorder="${preorders}"><div class="form-grid">
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
@@ -601,6 +637,23 @@ function deliveryZoneSettingsRow(zone = {}) {
 
 function promotionalBannerSettings(banner, index) {
   return `<section class="promo-settings-card"><div class="promo-settings-heading"><h3>Banner ${index + 1}</h3><label><input type="checkbox" name="banner${index}Enabled" ${banner.enabled ? "checked" : ""}> Show on storefront</label></div><div class="form-grid"><label class="form-field">Eyebrow<input class="field" name="banner${index}Eyebrow" value="${escapeHtml(banner.eyebrow || "")}"></label><label class="form-field">Title<input class="field" name="banner${index}Title" value="${escapeHtml(banner.title || "")}"></label><label class="form-field full">Text<textarea class="textarea" name="banner${index}Body">${escapeHtml(banner.body || "")}</textarea></label><label class="form-field">Link (optional)<input class="field" name="banner${index}Link" value="${escapeHtml(banner.link || "")}" placeholder="#shop or https://..."></label><label class="form-field">Button label<input class="field" name="banner${index}Cta" value="${escapeHtml(banner.cta || "")}"></label></div></section>`;
+}
+
+function openOrderAmendmentForm(order) {
+  const changes = order.activeAmendment?.changes || {};
+  const value = field => escapeHtml(changes[field] ?? order[field] ?? "");
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="amend-order-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">${escapeHtml(order.orderNumber || order.id)}</p><h2 id="amend-order-title">Amend customer details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <p class="modal-footnote">Product lines, prices, totals, payment status, and the original paid order are protected. Every approved change is recorded in the amendment history.</p>
+    <form id="amend-order-form" data-order-id="${escapeHtml(order.id)}"><div class="form-grid">
+      <label class="form-field">Customer name<input class="field" name="customerName" value="${value("customerName")}" required></label>
+      <label class="form-field">Customer email<input class="field" type="email" name="customerEmail" value="${value("customerEmail")}" required></label>
+      <label class="form-field">Customer phone<input class="field" name="customerPhone" value="${value("customerPhone")}"></label>
+      <label class="form-field full">Delivery address<input class="field" name="deliveryAddress" value="${value("deliveryAddress")}"></label>
+      <label class="form-field full">Customer note<textarea class="textarea" name="customerNote">${value("customerNote")}</textarea></label>
+      <label class="form-field full">Reason for amendment<textarea class="textarea" name="reason" minlength="5" maxlength="500" required></textarea></label>
+    </div><div class="form-actions"><button class="button" type="submit">Approve amendment</button></div></form>
+  </section></div>`;
 }
 
 function renderAdminLoading(tab) {
@@ -675,9 +728,19 @@ function renderAdminTab() {
   if (state.adminTab === "orders") {
     const rows = orders.sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)).map(order => {
       const pickup = order.deliveryRequired === false || order.deliveryMethod === "Pickup";
-      const fulfilment = pickup ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}<br>${escapeHtml(order.deliveryAddress || order.customer?.address || "")}`;
+      const amendments = order.activeAmendment?.changes || {};
+      const customerName = amendments.customerName ?? order.customerName ?? order.customer?.name ?? "";
+      const customerEmail = amendments.customerEmail ?? order.customerEmail ?? order.customer?.email ?? "";
+      const customerPhone = amendments.customerPhone ?? order.customerPhone ?? order.customer?.phone ?? "";
+      const address = amendments.deliveryAddress ?? order.deliveryAddress ?? order.customer?.address ?? "";
+      const fulfilment = pickup ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}<br>${escapeHtml(address)}`;
       const items = (order.products || order.items || []).map(item => `${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}`).join("<br>");
-      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}</td><td>${escapeHtml(order.customerName || order.customer?.name || "")}<br>${escapeHtml(order.customerEmail || order.customer?.email || "")}<br>${escapeHtml(order.customerPhone || order.customer?.phone || "")}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`;
+      const history = (order.amendmentHistory || []).map(entry => `<li>${escapeHtml(entry.createdAt || "")}: ${escapeHtml(entry.reason)} (${escapeHtml(Object.keys(entry.changes || {}).join(", "))})</li>`).join("");
+      const waveCheck = order.paymentMethod === "Wave" && order.paymentStatus !== "Paid" && order.waveCheckoutSessionId
+        ? `<br><button class="table-action" data-action="verify-wave-payment" data-order-id="${escapeHtml(order.id)}">Check Wave status</button>`
+        : "";
+      const reconciliation = order.paymentReconciliationRequired ? `<br><strong>Payment requires refund review</strong>` : "";
+      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}<br><button class="table-action" data-action="amend-order" data-order-id="${escapeHtml(order.id)}">Amend customer details</button>${history ? `<details><summary>Amendment history (${order.amendmentHistory.length})</summary><ul>${history}</ul></details>` : ""}</td><td>${escapeHtml(customerName)}<br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerPhone)}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}${order.waveCheckoutStatus ? `<br>Wave checkout: ${escapeHtml(order.waveCheckoutStatus)}` : ""}${order.waveTransactionId ? `<br>Wave transaction: ${escapeHtml(order.waveTransactionId)}` : ""}${reconciliation}${waveCheck}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`;
     }).join("");
     root.innerHTML = `<div class="admin-toolbar"><h2>Customer orders</h2></div>${orders.length ? `<div class="admin-config-notice">Order prices are server-calculated snapshots. Review product lines and customer details before confirming. Delivery fees are required only for delivery orders.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Fulfilment</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>Orders placed by customers will appear here.</p></div>`}`;
     return;
@@ -703,6 +766,9 @@ function renderAdminTab() {
           <div class="form-grid">
             <label class="form-field">Default delivery fee (GMD, optional)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label>
             <label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label>
+            <label class="form-field full">Delivery agent Firebase Auth UID<input class="field" name="deliveryAgentUid" value="${escapeHtml(delivery.deliveryAgentUid || "")}" autocomplete="off" placeholder="Create the agent account first, then enter its UID"></label>
+            <label class="form-field full"><span><input type="checkbox" name="deliveryAgentEnabled" ${delivery.deliveryAgentEnabled ? "checked" : ""}> Enable delivery verification for this account</span></label>
+            <p class="form-field full modal-footnote">Only a signed-in, email-verified account assigned here can verify delivery codes. Changing or disabling the assigned UID revokes its delivery permission.</p>
           </div>
           <div id="delivery-zone-list">${(zones.length ? zones : [{}]).map(deliveryZoneSettingsRow).join("")}</div>
           <button class="button button-outline button-small" type="button" data-action="add-delivery-zone">Add delivery location</button>
@@ -736,10 +802,13 @@ function renderAdminTab() {
           <label class="form-field full">WhatsApp contact number (optional)<input class="field" name="whatsappNumber" type="tel" value="${escapeHtml(settings.whatsappNumber || "")}"></label>
           <label class="form-field full">WhatsApp account link (HTTPS)<input class="field" name="whatsappUrl" type="url" placeholder="https://wa.me/..." value="${escapeHtml(social.whatsappUrl || "")}"></label>
           <label class="form-field full">TikTok account link (HTTPS)<input class="field" name="tiktokUrl" type="url" placeholder="https://www.tiktok.com/..." value="${escapeHtml(social.tiktokUrl || "")}"></label>
-          <label class="form-field full">Wave payment link (optional, HTTPS)<input class="field" name="wavePaymentUrl" type="url" placeholder="Add when available" value="${escapeHtml(social.wavePaymentUrl || "")}"></label>
           <label class="form-field full">Announcement bar text<input class="field" name="announcement" value="${escapeHtml(homepage.announcement || "")}" placeholder="220 — THE GAMBIA, DIALED IN."></label>
-          <label class="form-field full">Available payment methods (comma separated)<input class="field" name="paymentMethods" value="${escapeHtml(settings.availablePaymentMethods?.length ? settings.availablePaymentMethods.join(", ") : "WhatsApp, Wave")}"></label>
-          <p class="form-field full modal-footnote">WhatsApp and Wave appear at checkout only when enabled here and their account/payment link is configured. Wave remains unavailable until its link is added.</p>
+          <label class="form-field full">Available payment methods (comma separated)<input class="field" name="paymentMethods" value="${escapeHtml(settings.availablePaymentMethods?.filter(method => method !== "Wave Link").join(", ") || "WhatsApp, Wave")}"></label>
+          <label class="form-field full"><span><input type="checkbox" name="waveCheckoutEnabled" ${settings.waveCheckoutEnabled ? "checked" : ""}> Enable Wave Checkout API</span></label>
+          <p class="form-field full modal-footnote">Wave checkout requires a Wave Business API key and a registered signed webhook. Do not enable it until those are configured on the server and Wave confirms support for the store currency.</p>
+          <label class="form-field full"><span><input type="checkbox" name="wavePaymentLinkEnabled" ${settings.availablePaymentMethods?.includes("Wave Link") ? "checked" : ""}> Offer manual Wave payment link at checkout</span></label>
+          <label class="form-field full">Wave payment link (HTTPS)<input class="field" name="wavePaymentUrl" type="url" placeholder="Paste the Wave payment link when available" value="${escapeHtml(social.wavePaymentUrl || "")}"></label>
+          <p class="form-field full modal-footnote">Manual links do not automatically include an order reference, match payments to orders, or verify payment. Administrators must check payment through Wave before confirming an order.</p>
         </div>
         <section class="settings-section">
           <div class="settings-section-heading"><div><h3>Homepage promotional banners</h3><p>Manage the existing banner and two additional banners from here.</p></div></div>
@@ -939,12 +1008,19 @@ async function submitCheckout(form) {
       ? whatsappMessageLink(`Hello Two Twenty, I have submitted a pre-order request${response?.requests?.[0]?.requestNumber ? ` ${response.requests[0].requestNumber}` : ""}.`)
       : paymentMethod === "WhatsApp"
         ? whatsappMessageLink(`Hello Two Twenty, I have submitted order ${response?.orderNumber || ""} for review.`)
-        : paymentMethod === "Wave" ? secureExternalLink(state.settings.store?.socialLinks?.wavePaymentUrl) : "";
+        : paymentMethod === "Wave Link" ? secureExternalLink(state.settings.store?.socialLinks?.wavePaymentUrl)
+          : paymentMethod === "Wave" ? secureExternalLink(response?.waveLaunchUrl) : "";
     const deliveryLink = !preorderItems.length && deliveryRequired ? deliveryWhatsAppLink(response?.orderNumber || "") : "";
     const totalMessage = !preorderItems.length
       ? `<p class="order-total-confirmation">${response?.total == null ? "Delivery fee and final total will be confirmed by the store." : `Server-calculated total: ${money(response.total)} (delivery: ${money(response.deliveryFee)}).`}</p>`
       : "";
-    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">Your request was recorded as Pending. This is not a payment confirmation; the store will verify the order and follow up using the contact details provided.</p>${!preorderItems.length ? `<p class="modal-footnote">Order ${escapeHtml(response?.orderNumber || "")}</p>` : ""}${totalMessage}${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentMethod === "Wave" ? "Continue to Wave" : "Continue on WhatsApp"}</a>` : ""}${deliveryLink ? `<a class="button button-outline" href="${escapeHtml(deliveryLink)}" target="_blank" rel="noopener noreferrer">Message delivery on WhatsApp</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
+    const confirmationMessage = paymentMethod === "Wave" && !preorderItems.length
+        ? "Complete payment in Wave. The store will mark the order paid only after Wave confirms the checkout with its server."
+        : paymentMethod === "Wave Link" && !preorderItems.length
+          ? "Your order is Pending. The Wave link is not matched to orders or verified automatically. Use the displayed total, retain your order number, and wait for Two Twenty to confirm payment."
+          : "Your request was recorded as Pending. This is not a payment confirmation; the store will follow up using the contact details provided.";
+    const paymentButtonLabel = paymentMethod === "Wave Link" ? "Open Wave payment link" : paymentMethod === "Wave" ? "Pay with Wave" : "Continue on WhatsApp";
+    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">${confirmationMessage}</p>${!preorderItems.length ? `<p class="modal-footnote">Order ${escapeHtml(response?.orderNumber || "")}</p>` : ""}${!preorderItems.length && deliveryRequired ? `<p class="modal-footnote"><strong>Delivery verification code:</strong> <code>${escapeHtml(response?.deliveryVerificationCode || "")}</code><br>Keep this code and show it to the delivery person when your order arrives.</p>` : ""}${totalMessage}${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentButtonLabel}</a>` : ""}${deliveryLink ? `<a class="button button-outline" href="${escapeHtml(deliveryLink)}" target="_blank" rel="noopener noreferrer">Message delivery on WhatsApp</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
     notify("Your order request was submitted.", "success");
   } finally {
     state.isSubmittingOrder = false;
@@ -1056,6 +1132,17 @@ document.addEventListener("click", async event => {
   else if (action === "switch-register") authModal("register");
   else if (action === "switch-signin") authModal("signin");
   else if (action === "forgot-password") authModal("reset");
+  else if (action === "google-signin") {
+    await withLoading(actionElement, "Connecting…", async () => {
+      try {
+        await loginWithGoogle();
+        overlay.innerHTML = "";
+        notify("You are signed in with Google.", "success");
+      } catch (error) {
+        showError(error);
+      }
+    });
+  }
   else if (action === "account") { state.auth.user ? accountPage() : authModal("signin"); }
   else if (action === "cart") cartDrawer();
   else if (action === "checkout") checkoutModal();
@@ -1064,10 +1151,14 @@ document.addEventListener("click", async event => {
       try { await logoutCustomer(); overlay.innerHTML = ""; notify("You have signed out.", "success"); }
       catch (error) { showError(error); }
     });
-  } else if (action === "resend-verification") {
-    await withLoading(actionElement, "Sending email…", async () => {
-      try { await resendVerificationEmail(); notify("Verification email sent. Check your inbox.", "success"); }
-      catch (error) { showError(error); }
+  } else if (action === "send-email-verification") {
+    await withLoading(actionElement, "Sending link…", async () => {
+      try {
+        await sendCustomerVerificationEmail();
+        setEmailVerificationMessage("Verification email sent. Open the link in your inbox to confirm your email address.");
+      } catch (error) {
+        setEmailVerificationMessage(errorMessageForUser(error));
+      }
     });
   } else if (action === "check-email-verification") {
     await withLoading(actionElement, "Checking…", async () => {
@@ -1075,10 +1166,24 @@ document.addEventListener("click", async event => {
         state.auth.user = await refreshEmailVerification();
         updateMenu();
         notify("Email verified. You can now submit an order.", "success");
-        checkoutModal();
-      } catch (error) { showError(error); }
+        state.emailVerification.inCheckout ? checkoutModal() : accountPage();
+      } catch (error) {
+        setEmailVerificationMessage(errorMessageForUser(error));
+      }
     });
   } else if (action === "orders") { document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }); }
+  else if (action === "verify-wave-payment") {
+    await withLoading(actionElement, "Checking Wave…", async () => {
+      try {
+        const result = await verifyWavePayment(actionElement.dataset.orderId);
+        notify(result.paymentStatus === "Paid" ? "Wave confirmed the payment." : "Wave has not confirmed this payment yet.", result.paymentStatus === "Paid" ? "success" : "info");
+      } catch (error) { showError(error); }
+    });
+  }
+  else if (action === "amend-order") {
+    const order = state.orders.find(item => item.id === actionElement.dataset.orderId);
+    if (order) openOrderAmendmentForm(order);
+  }
   else if (action === "new-product") openProductForm();
   else if (action === "new-category") openCategoryForm();
   else if (action === "add-delivery-zone") {
@@ -1318,7 +1423,9 @@ document.addEventListener("submit", async event => {
       : form.id === "product-form" ? "Saving product…"
         : form.id === "category-form" ? "Saving category…"
           : form.id === "settings-form" ? "Saving settings…"
-            : form.id === "delivery-settings-form" ? "Saving delivery settings…"
+          : form.id === "delivery-settings-form" ? "Saving delivery settings…"
+            : form.id === "amend-order-form" ? "Approving amendment…"
+              : form.id === "delivery-verification-form" ? "Verifying delivery…"
             : "Updating profile…";
   const restoreLoading = beginLoading(submitButton, loadingLabel);
   form.setAttribute("aria-busy", "true");
@@ -1331,9 +1438,10 @@ document.addEventListener("submit", async event => {
         notify("Password reset email sent.", "success");
         authModal("signin");
       } else if (title === "Create your account") {
-        await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
-        overlay.innerHTML = "";
-        notify("Account created. Check your inbox and verify your email before placing an order.", "success", 6500);
+        const user = await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
+        state.auth = { ...state.auth, user, isAdmin: false, configured: true };
+        accountPage();
+        notify("Account created. Verify your email before placing an order.", "success", 6500);
       } else {
         await loginCustomer(data.get("email"), data.get("password"));
         overlay.innerHTML = "";
@@ -1365,6 +1473,11 @@ document.addEventListener("submit", async event => {
         link: data.get(`banner${index}Link`) || "",
         cta: data.get(`banner${index}Cta`) || ""
       }));
+      const paymentMethods = String(data.get("paymentMethods") || "")
+        .split(",")
+        .map(method => method.trim())
+        .filter(method => method && method !== "Wave Link");
+      if (data.has("wavePaymentLinkEnabled")) paymentMethods.push("Wave Link");
       await saveSettings({
         storeName: data.get("storeName"),
         slogan: data.get("slogan"),
@@ -1374,8 +1487,9 @@ document.addEventListener("submit", async event => {
         whatsappUrl: data.get("whatsappUrl"),
         tiktokUrl: data.get("tiktokUrl"),
         wavePaymentUrl: data.get("wavePaymentUrl"),
+        waveCheckoutEnabled: data.has("waveCheckoutEnabled"),
         announcement: data.get("announcement") || "",
-        paymentMethods: data.get("paymentMethods") || "",
+        paymentMethods: paymentMethods.join(", "),
         banners
       }, state.auth.isAdmin);
       notify("Store settings saved.", "success");
@@ -1399,16 +1513,38 @@ document.addEventListener("submit", async event => {
         deliveryWhatsAppNumber: data.get("deliveryWhatsAppNumber"),
         deliveryFee: data.get("deliveryFee") || "",
         deliveryInstructions: data.get("deliveryInstructions") || "",
+        deliveryAgentUid: data.get("deliveryAgentUid") || "",
+        deliveryAgentEnabled: data.has("deliveryAgentEnabled"),
         deliveryZones: deliveryZones.map(zone => ({ name: zone.name, fee: Number(zone.feeValue) }))
       }, state.auth.isAdmin);
       notify("Delivery settings saved.", "success");
+    } else if (form.id === "amend-order-form") {
+      const data = new FormData(form);
+      await saveOrderAmendment(form.dataset.orderId, {
+        customerName: data.get("customerName"),
+        customerEmail: data.get("customerEmail"),
+        customerPhone: data.get("customerPhone"),
+        deliveryAddress: data.get("deliveryAddress"),
+        customerNote: data.get("customerNote")
+      }, data.get("reason"), state.auth.isAdmin);
+      overlay.innerHTML = "";
+      notify("Order amendment approved and recorded.", "success");
+    } else if (form.id === "delivery-verification-form") {
+      const data = new FormData(form);
+      const result = await verifyDeliveryOrder(data.get("orderNumber"), data.get("code"));
+      form.reset();
+      const resultElement = document.querySelector("#delivery-verification-result");
+      if (resultElement) resultElement.textContent = `Delivery verified for ${result.orderNumber}. The order is now marked Delivered.`;
+      notify("Delivery verified.", "success");
     } else if (form.id === "checkout-form") await submitCheckout(form);
     else if (form.id === "profile-form") {
       const data = new FormData(form);
       await updateCustomerProfile(state.auth.user.uid, { name: data.get("name"), phone: data.get("phone") });
       notify("Profile updated.", "success");
     }
-  } catch (error) { showError(error); }
+  } catch (error) {
+    showError(error);
+  }
   finally {
     delete form.dataset.submitting;
     form.removeAttribute("aria-busy");
@@ -1454,6 +1590,7 @@ subscribeCart(() => { document.querySelector("#cart-count").textContent = getCou
 watchAuth(authState => {
   const nextUid = authState.user?.uid || null;
   if (state.currentAuthUid !== nextUid) {
+    state.emailVerification.inCheckout = false;
     state.orderUnsubscribe?.(); state.preorderUnsubscribe?.();
     state.orderUnsubscribe = null; state.preorderUnsubscribe = null;
     state.stopCustomerProfile?.();
@@ -1475,6 +1612,15 @@ watchAuth(authState => {
   state.auth = authState;
   if (nextUid && firebaseReady && !state.stopCustomerProfile) startCustomerProfileWatch(nextUid);
   if (nextUid && firebaseReady && !state.stopSavedProducts) startSavedProductsWatch(nextUid);
+  if (nextUid && firebaseReady && !state.stopDeliveryAgent) {
+    state.stopDeliveryAgent = watchDeliveryAgent(nextUid, active => {
+      state.auth.isDeliveryAgent = active;
+      if (document.querySelector("#delivery-verification-form") || document.querySelector("#account-title")) accountPage();
+    }, error => {
+      state.auth.isDeliveryAgent = false;
+      console.error("Could not check delivery account permissions.", error);
+    });
+  }
   updateMenu();
   if (authState.error) notify("Unable to verify admin permissions.", "error");
   if (authState.isAdmin) startAdminListeners();

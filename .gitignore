@@ -4,3 +4,5 @@ dist/
 .firebase-debug.log
 firestore-debug.log
 .firebaserc
+functions/.env*
+functions/.secret.local
