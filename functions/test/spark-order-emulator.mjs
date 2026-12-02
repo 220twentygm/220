@@ -118,29 +118,64 @@ async function main() {
     wavePaymentUrl: "https://pay.wave.com/unmigrated-link",
     variants: [{ id: "s-white", size: "S", color: "White", stock: 1 }]
   });
-  const migration = await store.migrateLegacyWavePaymentLinks([
-    { id: "tee" },
-    { id: "hoodie" },
-    { id: "preorder-tee" },
-    { id: "conflict-tee" }
-  ], true);
-  assert.equal(migration.migrated, 2, "legacy links are copied into the private collection");
+  await adminDb.doc("products/exact-link-tee").set({
+    name: "Exact URL tee",
+    active: true,
+    price: 123,
+    images: ["assets/products/exact-tee.jpg"],
+    wavePaymentUrl: "  https://pay.wave.com/exact-link  ",
+    variants: [{ id: "m-blue", size: "M", color: "Blue", stock: 7 }]
+  });
+  await adminDb.doc("products/stale-link-tee").set({
+    name: "Stale snapshot tee",
+    active: true,
+    price: 55,
+    wavePaymentUrl: "https://pay.wave.com/stale-original",
+    variants: [{ id: "s-grey", size: "S", color: "Grey", stock: 2 }]
+  });
+  await adminDb.doc("productPaymentLinks/orphan-link").set({
+    productId: "deleted-product",
+    wavePaymentUrl: "https://pay.wave.com/orphan-link",
+    migrationStatus: "inactive",
+    updatedAt: new Date()
+  });
+  const migrationSnapshot = await store.getWavePaymentSnapshot(true);
+  const waveBackup = store.buildWavePaymentBackup(migrationSnapshot);
+  assert.equal(waveBackup.products.find(product => product.productId === "exact-link-tee").publicWavePaymentUrl, "  https://pay.wave.com/exact-link  ", "the backup retains the original URL byte-for-byte");
+  assert.equal(waveBackup.orphanPrivatePaymentLinks[0].wavePaymentUrl, "https://pay.wave.com/orphan-link", "the backup includes orphan private records");
+  await adminDb.doc("products/stale-link-tee").update({ wavePaymentUrl: "https://pay.wave.com/stale-updated" });
+  const migration = await store.migrateLegacyWavePaymentLinks(migrationSnapshot, true);
+  assert.equal(migration.migrated, 4, "legacy links are copied into the private collection");
   assert.equal(migration.normalized, 1, "products without legacy links receive the required null field");
-  assert.equal(migration.conflicts, 1, "different existing and legacy links are flagged without overwriting either");
+  assert.equal(migration.conflicting.length, 1, "different existing and legacy links are flagged without overwriting either");
+  assert.equal(migration.skipped, 0);
+  assert.equal(migration.failed.length, 1, "changed records are reported and left untouched");
+  assert.equal(migration.failed[0].productId, "stale-link-tee");
   assert.equal((await adminDb.doc("products/tee").get()).data().wavePaymentUrl, null);
   assert.equal((await adminDb.doc("productPaymentLinks/tee").get()).data().wavePaymentUrl, "https://pay.wave.com/test-link");
+  const exactProductAfterMigration = (await adminDb.doc("products/exact-link-tee").get()).data();
+  assert.equal(exactProductAfterMigration.wavePaymentUrl, null);
+  assert.equal(exactProductAfterMigration.price, 123, "migration preserves product prices");
+  assert.deepEqual(exactProductAfterMigration.images, ["assets/products/exact-tee.jpg"], "migration preserves product images");
+  assert.deepEqual(exactProductAfterMigration.variants, [{ id: "m-blue", size: "M", color: "Blue", stock: 7 }], "migration preserves variants and stock");
+  assert.equal((await adminDb.doc("productPaymentLinks/exact-link-tee").get()).data().wavePaymentUrl, "  https://pay.wave.com/exact-link  ", "the private copy preserves original URL whitespace");
   const preservedConflict = (await adminDb.doc("productPaymentLinks/conflict-tee").get()).data();
   assert.equal(preservedConflict.wavePaymentUrl, "https://pay.wave.com/private-current-link");
   assert.deepEqual(preservedConflict.preservedWavePaymentUrls, ["https://pay.wave.com/legacy-conflict-link"]);
   assert.equal(preservedConflict.migrationStatus, "needs_review");
   assert.equal((await adminDb.doc("products/conflict-tee").get()).data().wavePaymentUrl, null);
-  const migrationRetry = await store.migrateLegacyWavePaymentLinks([
-    { id: "tee" },
-    { id: "hoodie" },
-    { id: "preorder-tee" },
-    { id: "conflict-tee" }
-  ], true);
-  assert.deepEqual(migrationRetry, { migrated: 0, normalized: 0, conflicts: 0 }, "rerunning migration does not duplicate or overwrite links");
+  const verifiedSnapshot = await store.getWavePaymentSnapshot(true);
+  assert.deepEqual(store.verifyWavePaymentBackup(waveBackup, verifiedSnapshot), [
+    { productId: "stale-link-tee", error: "Public Wave-link field is not null." },
+    { productId: "stale-link-tee", error: "Product private link record is missing." }
+  ], "post-migration verification reports the stale record while confirming all copied links");
+  const retrySnapshot = await store.getWavePaymentSnapshot(true);
+  const retryBackup = store.buildWavePaymentBackup(retrySnapshot);
+  const migrationRetry = await store.migrateLegacyWavePaymentLinks(retrySnapshot, true);
+  assert.equal(migrationRetry.migrated, 1, "a fresh backup snapshot allows a safe retry of a stale record");
+  assert.equal((await adminDb.doc("productPaymentLinks/stale-link-tee").get()).data().wavePaymentUrl, "https://pay.wave.com/stale-updated");
+  const fullyMigratedSnapshot = await store.getWavePaymentSnapshot(true);
+  assert.deepEqual(store.verifyWavePaymentBackup(retryBackup, fullyMigratedSnapshot), [], "all backed-up links are verifiably preserved after retry");
   const savedProductId = await store.saveProduct({
     name: "Admin-created tee",
     description: "Test product",
@@ -196,6 +231,13 @@ async function main() {
     customerEmail: "other@example.test",
     items: [],
     status: "Request submitted"
+  });
+  await adminDb.doc("products/still-unmigrated").set({
+    name: "Still unmigrated product",
+    active: true,
+    price: 45,
+    wavePaymentUrl: "https://pay.wave.com/still-public",
+    variants: [{ id: "s-black", size: "S", color: "Black", stock: 1 }]
   });
   assert.equal(authModule.hasVerifiedCustomerEmail({
     email: "google@example.test",
@@ -255,8 +297,9 @@ async function main() {
   assert.equal(requestSnapshot.data().status, "Request submitted");
   assert.equal("wavePaymentUrl" in requestSnapshot.data().items[0], false, "order requests do not disclose product payment links");
   assert.equal((await getDoc(doc(db, "products", "tee"))).data().wavePaymentUrl, null, "public products expose only the null link marker");
+  assert.equal((await getDoc(doc(db, "products", "legacy-hidden"))).data().wavePaymentUrl, null, "a migrated public product becomes readable again");
   await assert.rejects(
-    getDoc(doc(db, "products", "legacy-hidden")),
+    getDoc(doc(db, "products", "still-unmigrated")),
     error => error.code === "permission-denied",
     "products with an unmigrated public link are not readable by customers"
   );
@@ -266,7 +309,8 @@ async function main() {
     where("wavePaymentUrl", "==", null)
   ));
   assert.ok(publicProducts.docs.some(product => product.id === "tee"), "the active catalogue query can read normalized products");
-  assert.equal(publicProducts.docs.some(product => product.id === "legacy-hidden"), false, "the catalogue query excludes unnormalized products");
+  assert.ok(publicProducts.docs.some(product => product.id === "legacy-hidden"), "the active catalogue query includes products after migration");
+  assert.equal(publicProducts.docs.some(product => product.id === "still-unmigrated"), false, "the catalogue query excludes unnormalized products");
   await assert.rejects(
     getDoc(doc(db, "productPaymentLinks", "tee")),
     error => error.code === "permission-denied",
@@ -685,6 +729,11 @@ async function main() {
     getDoc(doc(db, "productPaymentLinks", "tee")),
     error => error.code === "permission-denied",
     "accepted customers still cannot read the admin-only product link collection"
+  );
+  await assert.rejects(
+    getDocs(collection(db, "productPaymentLinks")),
+    error => error.code === "permission-denied",
+    "customers cannot list the admin-only product link collection"
   );
   const orderQuery = await getDocs(query(collection(db, "orders"), where("customerUid", "==", customer.user.uid)));
   assert.ok(orderQuery.size >= 2, "customer order history can read accepted orders");
