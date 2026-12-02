@@ -15,12 +15,12 @@ With Firebase CLI available in `PATH`, run `npm install --prefix functions` once
 
 ## Firebase
 
-The supplied Firebase web configuration is in `firebase-config.ts`, and the modular Firebase SDK app is initialized once in `js/firebase.ts`. Enable Email/Password authentication, create Firestore, deploy `firestore.rules`, and deploy the callable Functions. Only an administrator UID with an `admins/{uid}` document whose `role` is `admin` can enter the admin dashboard.
+The supplied Firebase web configuration is in `firebase-config.ts`, and the modular Firebase SDK app is initialized once in `js/firebase.ts`. Enable Email/Password and Google authentication, create Firestore, deploy `firestore.rules`, and deploy the callable Functions. Only an administrator UID with an `admins/{uid}` document whose `role` is `admin` can enter the admin dashboard.
 
 Follow [FIRESTORE_SETUP.md](./FIRESTORE_SETUP.md) for the full collection schema, initial administrator procedure, deployment steps, order workflow, and image-path guidance.
 
 ## Order and payment behavior
 
-Checkout requires a signed-in customer and a payment method configured by the store administrator. It creates an authenticated callable-function order with server-calculated product-price snapshots and `Pending` status. The function uses a Firestore transaction to make repeated submissions idempotent and prevent stock from being double-confirmed. Inventory is decremented only when an administrator confirms an order. No payment is collected or marked successful by this website.
+Checkout requires a signed-in customer and a payment method configured by the store administrator. Email/password customers must verify through Firebase; Google sign-in is accepted only when Firebase Auth reports a verified email and trusted Google provider metadata. It creates an authenticated callable-function order with server-calculated product-price snapshots and `Pending` status. The function uses a Firestore transaction to make repeated submissions idempotent and prevent stock from being double-confirmed. Product-specific Wave links are admin-managed; link payments remain unpaid until an administrator confirms receipt. Inventory is decremented only when an administrator confirms an order.
 
 Delivery fees and payment methods intentionally remain unconfigured until the store supplies real values. Orders without a configured delivery fee remain pending until an administrator sets a fee and confirms them.

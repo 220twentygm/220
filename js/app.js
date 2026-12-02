@@ -1,9 +1,9 @@
 import { firebaseReady } from "./firebase.ts";
-import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, logoutCustomer, resetPassword, sendCustomerVerificationEmail, refreshEmailVerification, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
+import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, logoutCustomer, resetPassword, sendCustomerVerificationEmail, refreshEmailVerification, hasVerifiedCustomerEmail, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, updatePreorderStatus, saveOrderAmendment, verifyWavePayment, verifyDeliveryOrder, submitOrder } from "./admin.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, confirmManualPayment, updatePreorderStatus, saveOrderAmendment, verifyWavePayment, verifyDeliveryOrder, submitOrder } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -29,6 +29,14 @@ const secureExternalLink = value => {
   try {
     const url = new URL(String(value || ""));
     return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : "";
+  } catch { return ""; }
+};
+const secureWavePaymentLink = value => {
+  const link = String(value || "").trim();
+  if (!link) return "";
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" && url.hostname && !url.username && !url.password ? link : "";
   } catch { return ""; }
 };
 const whatsappMessageLink = message => {
@@ -227,7 +235,44 @@ function home() {
       <div class="brand-story-heading"><p class="section-kicker">Our story / 220</p><h2>Four teenagers.<br>One idea: build it here.</h2></div>
       <div class="brand-story-copy"><p>Two Twenty began when four Gambian teenagers came together with a shared ambition: to see more contemporary fashion created at home. We saw a gap in visibility for Gambian design — not a lack of creativity — and decided not to wait for the future we wanted to see.</p><p>Our name comes from +220, The Gambia's international calling code. It is our signature of where we come from and a reminder that bold ideas can begin here and travel everywhere.</p><p>We are building a platform for Gambian style and showing the next generation that when something is missing, they can help create it — and help move our country forward.</p></div>
     </section>
+    ${shopWithConfidenceSection(store)}
     <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Wear it your way.</h2><p>One unisex collection. Every style. Rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
+}
+
+function supportLink(store, message) {
+  const href = secureExternalLink(store?.socialLinks?.whatsappUrl);
+  if (!href) return "";
+  const url = new URL(href);
+  url.searchParams.set("text", message);
+  return url.href;
+}
+
+function shopWithConfidenceSection(store = {}) {
+  const contact = supportLink(store, "Hello Two Twenty, I have a question about an order.");
+  return `<section class="trust-section" aria-labelledby="trust-heading">
+    <div class="trust-copy"><p class="section-kicker">Clear steps. Real support.</p><h2 id="trust-heading">Shop with Confidence</h2><p>Every website order is recorded and reviewed by the Two Twenty team. You can review your selection and the displayed details before submitting; the team follows up about processing and fulfilment.</p>
+      <div class="trust-points"><p><span aria-hidden="true">✓</span> Orders are recorded and managed by our team.</p><p><span aria-hidden="true">✓</span> Wave payments are completed in Wave; manual-link payments are confirmed by our team.</p><p><span aria-hidden="true">✓</span> Payment is not marked paid just because a payment link was opened.</p><p><span aria-hidden="true">✓</span> Ask us about your order using the available support contact.</p></div>
+      <a class="text-link" href="#policies">Read store policies ↗</a>${contact ? ` <a class="text-link trust-support-link" href="${escapeHtml(contact)}" target="_blank" rel="noopener noreferrer">Contact support ↗</a>` : `<p class="trust-contact-note">A direct support link has not been configured yet.</p>`}
+    </div>
+    <ol class="trust-steps"><li><span>01</span><div><strong>Choose your pieces</strong><p>Review product details, size, colour, price and availability.</p></div></li><li><span>02</span><div><strong>Submit your order</strong><p>Your order is recorded as pending while details are reviewed.</p></div></li><li><span>03</span><div><strong>Confirm payment and fulfilment</strong><p>Payment is confirmed by the team before the order is processed.</p></div></li></ol>
+  </section>`;
+}
+
+function storePoliciesPage() {
+  const store = state.settings.store || {};
+  const contact = supportLink(store, "Hello Two Twenty, I need help with an order.");
+  app.innerHTML = `<section class="page-shell policy-page"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Customer information</p><h1>Store Policies</h1><p class="page-description">What to expect when you order from us.</p></div></div>
+    <div class="policy-intro store-notice">Orders are requests until reviewed by our team. Final fulfilment, delivery charges and payment status are confirmed through the order process.</div>
+    <div class="policy-list">
+      <section><h2>Payment</h2><p>When paying through a Wave link, payment is made in Wave. A link opening or payment-app visit does not notify this website or confirm payment. Our team checks receipt and updates the order payment status manually. Check the amount shown in Wave before confirming a payment; the website does not add order details or an amount to product links.</p><p>Other payment methods follow the instructions shown at checkout. An order remains pending until payment and order details are reviewed.</p></section>
+      <section><h2>Order processing</h2><p>Submitting an order records a request. The team reviews product availability, order details and any applicable delivery fee before confirming and processing it. You can see current order and payment status in your account.</p></section>
+      <section><h2>Delivery and pickup</h2><p>Choose delivery or pickup at checkout. Any displayed delivery fee is an estimate; the team confirms the applicable fee and final total before confirming the order. The website does not promise a delivery date or time.</p></section>
+      <section><h2>Product details and condition</h2><p>Review each product’s description, available sizes and colours, price and stated condition before ordering. If a listing does not specify condition or a detail is unclear, contact us before submitting your order.</p></section>
+      <section><h2>Problems, refunds and resolution</h2><p>If there is a problem with an order, contact our team so we can investigate and discuss a fair resolution in line with applicable store policy. If payment was received but an order cannot be fulfilled, the team will contact you to discuss an appropriate resolution, including a refund where applicable. Refund eligibility, method and timing are assessed case by case; no automatic or immediate refund is promised here.</p></section>
+      <section><h2>Customer support</h2>${contact ? `<p>For order questions, contact Two Twenty through the configured support channel.</p><a class="button button-outline" href="${escapeHtml(contact)}" target="_blank" rel="noopener noreferrer">Contact Two Twenty ↗</a>` : `<p>No direct support contact is currently configured in the storefront. Please check back or use the contact information provided to you by Two Twenty.</p>`}</section>
+    </div>
+    <p class="policy-review-note">The store owner should review and approve these policy details, especially refund eligibility and available support contact, before treating this page as a complete formal policy.</p>
+  </section>`;
 }
 
 function getShopFilters() {
@@ -305,6 +350,7 @@ function productPage(id) {
   const available = chosen && chosen.stock > 0;
   const requestOnly = product.preorderEnabled === true;
   const preorder = requestOnly && chosen && preorderRemaining(product) > 0;
+  const waveLink = secureWavePaymentLink(product.wavePaymentUrl);
   const maxQuantity = requestOnly ? preorder ? preorderRemaining(product) : 1 : available ? Number(chosen.stock) : 1;
   state.selectedQuantity = Math.max(1, Math.min(Number(state.selectedQuantity || 1), maxQuantity));
   const image = state.selectedImage && images.includes(state.selectedImage) ? state.selectedImage : images[0];
@@ -318,9 +364,11 @@ function productPage(id) {
     <div class="stock-note">${chosen ? requestOnly ? preorder ? "Pre-order request · no payment taken online" : "Pre-orders are currently closed" : available ? `${chosen.stock} available` : "Sold out in this size and colour" : "This size and colour combination is not offered."}</div>
     <label class="choice-label" for="product-quantity">Quantity</label><div class="quantity-control"><button data-quantity="-1" aria-label="Decrease quantity">−</button><span id="product-quantity">${state.selectedQuantity || 1}</span><button data-quantity="1" aria-label="Increase quantity" ${requestOnly ? !preorder : !available ? "disabled" : ""}>+</button></div>
     <div class="detail-actions">${requestOnly ? preorder ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="preorder">Pre-order</button>` : `<button class="button" disabled>Pre-orders closed</button>` : available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy now</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
+    ${waveLink && !requestOnly && stockTotal(product) > 0 ? `<div class="product-wave-payment"><a class="button button-outline" href="${escapeHtml(waveLink)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Pay with Wave ↗</a><p class="modal-footnote">This opens the Wave link set for this product. Check the amount shown in Wave; product and order details are not added automatically. This button does not place an order. To have your order recorded, submit it from your bag. Payment is confirmed by our team, not by opening the link.</p></div>` : ""}
     ${requestOnly ? `<div class="preorder-quick-links">${preorderContactLink ? `<a class="text-link" href="${escapeHtml(preorderContactLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div>` : `<button class="remove-link save-product-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button>`}
     ${preorder && product.expectedArrival ? `<p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival)}</p>` : ""}
-    <p class="stock-note">SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
+    <p class="stock-note">Condition: ${escapeHtml(product.condition || "Not specified")} · SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
+    <div class="product-trust-note"><strong>Your order matters to us.</strong><span>Review the listed availability and price before ordering. Orders are recorded and reviewed by the Two Twenty team.</span><a href="#policies">How orders and payments work ↗</a></div>
     </section></div>`;
   state.currentProductId = id;
   state.selectedVariant = chosen?.id || "";
@@ -367,7 +415,7 @@ function cartDrawer() {
   overlay.innerHTML = `<div class="drawer-backdrop" data-action="close-overlay"><aside class="drawer" role="dialog" aria-modal="true" aria-label="Shopping bag" data-stop>
     <div class="drawer-header"><h2>Your bag <span class="cart-count-inline">(${getCount()})</span></h2><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
     ${items.length ? items.map(item => { const currentProduct = productById(item.productId); const currentPrice = Number(currentProduct?.price ?? item.price); const variants = currentProduct?.variants || []; return `<div class="cart-row" data-cart-key="${escapeHtml(cartItemKey(item))}">${renderImage(currentProduct ? imageFor(currentProduct) : item.image, item.name)}<div><h3>${escapeHtml(item.name)}</h3><div class="cart-meta">${item.preorder ? "Pre-order · " : ""}${money(currentPrice)} each</div><div style="display:flex;gap:5px;margin:8px 0"><select class="select cart-variant-select" data-cart-variant="${escapeHtml(cartItemKey(item))}" aria-label="Size and colour">${variants.map(variant => `<option value="${escapeHtml(variant.id)}" ${variant.id === item.variantId ? "selected" : ""}>${escapeHtml(variant.size)} · ${escapeHtml(variant.color)}${!item.preorder && !variant.stock ? " · Sold out" : ""}</option>`).join("")}</select></div><div class="quantity-control"><button data-cart-qty="-1" aria-label="Decrease">−</button><span>${item.quantity}</span><button data-cart-qty="1" aria-label="Increase">+</button></div><br><button class="remove-link" data-action="remove-cart">Remove</button></div><strong>${money(currentPrice * item.quantity)}</strong></div>`; }).join("") : `<div class="empty-state" style="margin-top:24px"><h3>Your bag is taking a breather.</h3><p>Explore the collection and add something you love.</p><button class="button button-outline" data-action="continue-shopping">Continue shopping</button></div>`}
-    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>${hasPreorders ? "Pre-order request value" : "Subtotal"}</span><strong>${money(subtotal)}</strong></div><div class="cart-total"><span>${hasPreorders ? "Payment" : "Delivery / pickup"}</span><strong>${hasPreorders ? "Not collected online" : "Choose at checkout"}</strong></div><p class="cart-disclaimer">${hasPreorders ? "Pre-orders are requests only. No payment is taken online." : "Choose delivery or pickup at checkout. Delivery fees are added only when delivery is selected."}</p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
+    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>${hasPreorders ? "Pre-order request value" : "Subtotal"}</span><strong>${money(subtotal)}</strong></div><div class="cart-total"><span>${hasPreorders ? "Payment" : "Delivery / pickup"}</span><strong>${hasPreorders ? "Not collected online" : "Choose at checkout"}</strong></div><p class="cart-disclaimer">${hasPreorders ? "Pre-orders are requests only. No payment is taken online." : "Choose delivery or pickup at checkout. Delivery fees are added only when delivery is selected."}</p><p class="cart-trust-note">Review your products, variants and quantities here before submitting. Your order is recorded as pending; payment is not confirmed by opening a payment link. <a href="#policies">Store policies</a></p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
 }
 
 function authModal(mode = "signin") {
@@ -394,7 +442,7 @@ function accountPage() {
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
-    ${!user.emailVerified ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
+    ${!hasVerifiedCustomerEmail(user) ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
     <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
     ${state.auth.isDeliveryAgent ? `<section class="settings-section"><h3>Delivery verification</h3><p class="modal-footnote">Enter the order number and code provided by the customer. Successful verification marks the order delivered.</p><form id="delivery-verification-form" class="form-grid"><label class="form-field">Order number<input class="field" name="orderNumber" required autocomplete="off"></label><label class="form-field">Delivery code<input class="field" name="code" required minlength="16" maxlength="16" pattern="[A-Fa-f0-9]{16}" autocomplete="off"></label><div class="form-actions"><button class="button" type="submit">Verify delivery</button></div></form><div id="delivery-verification-result" role="status"></div></section>` : ""}
     <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
@@ -550,7 +598,10 @@ function orderCard(order) {
   const deliveryCode = order.deliveryRequired !== false && order.deliveryVerificationCode && !order.deliveryVerificationUsedAt
     ? `<p class="modal-footnote"><strong>Delivery verification code:</strong> <code>${escapeHtml(order.deliveryVerificationCode)}</code><br>Share this code with the delivery person when your order arrives.</p>`
     : order.deliveryVerificationUsedAt ? `<p class="modal-footnote">Delivery verified.</p>` : "";
-  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>Payment: ${escapeHtml(order.paymentStatus || "Unpaid")}<br>${fulfilment}<br>${products}</p>${deliveryCode}${paymentAction}</article>`;
+  const paymentHelp = order.paymentMethod === "Wave Link" && order.paymentStatus !== "Paid"
+    ? `<p class="order-payment-note">Payment is pending. Opening Wave does not confirm payment; our team will update this status after checking receipt.</p>`
+    : "";
+  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>Payment: ${escapeHtml(order.paymentStatus || "Unpaid")}<br>${fulfilment}<br>${products}</p>${paymentHelp}${deliveryCode}${paymentAction}</article>`;
 }
 
 function emailVerificationPanel() {
@@ -576,7 +627,7 @@ function checkoutModal() {
     overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Sign in to continue</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Orders are linked to your customer account so you can follow their status.</p><button class="button" data-action="open-signin">Sign in / create account</button></section></div>`;
     return;
   }
-  if (!state.auth.user.emailVerified) {
+  if (!hasVerifiedCustomerEmail(state.auth.user)) {
     state.emailVerification.inCheckout = true;
     overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="verification-title" data-stop><div class="modal-title"><div><p class="section-kicker">Account verification</p><h2 id="verification-title">Verify your email</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="modal-footnote">A quick security check keeps your Two Twenty account and orders protected.</p>${emailVerificationPanel()}</section></div>`;
     return;
@@ -585,18 +636,25 @@ function checkoutModal() {
   const settings = state.settings.store || {};
   const zones = deliveryZones();
   const configuredMethods = Array.isArray(settings.availablePaymentMethods) ? settings.availablePaymentMethods : [];
-  const methods = [...new Set(["WhatsApp", "Wave", "Wave Link", ...configuredMethods])];
+  const ordinaryCart = items.filter(item => !item.preorder);
+  const distinctProductIds = [...new Set(ordinaryCart.map(item => item.productId))];
+  const productWaveLink = distinctProductIds.length === 1
+    ? secureWavePaymentLink(productById(distinctProductIds[0])?.wavePaymentUrl)
+    : "";
+  const hasMultipleProductsWithWaveLinks = distinctProductIds.length > 1
+    && distinctProductIds.some(productId => Boolean(secureWavePaymentLink(productById(productId)?.wavePaymentUrl)));
+  const methods = [...new Set(["WhatsApp", "Wave", ...configuredMethods.filter(method => method !== "Wave Link"), ...(productWaveLink ? ["Wave Link"] : [])])];
   const links = settings.socialLinks || {};
   const methodEnabled = method => configuredMethods.includes(method)
     && (method === "WhatsApp" ? Boolean(secureExternalLink(links.whatsappUrl))
       : method === "Wave" ? settings.waveCheckoutEnabled === true
-        : method === "Wave Link" ? Boolean(secureExternalLink(links.wavePaymentUrl))
-          : true);
+        : true)
+    || method === "Wave Link" && Boolean(productWaveLink);
   const canPay = methods.some(methodEnabled);
   const paymentOptions = methods.map(method => {
     const enabled = methodEnabled(method);
     const note = method === "Wave" && !enabled ? "Server setup required"
-      : method === "Wave Link" ? enabled ? "Manual confirmation" : "Link needed"
+      : method === "Wave Link" ? "Manual confirmation"
         : method === "WhatsApp" && !enabled ? "Link needed" : !enabled ? "Not enabled" : "";
     const label = method === "Wave Link" ? "Wave (manual link)" : method;
     return `<label class="payment-option ${enabled ? "" : "is-unavailable"}"><input type="radio" name="paymentMethod" value="${escapeHtml(method)}" ${enabled ? "required" : "disabled"}><span>${escapeHtml(label)}</span>${note ? `<small>${note}</small>` : ""}</label>`;
@@ -605,7 +663,8 @@ function checkoutModal() {
     <div class="modal-title"><div><p class="section-kicker">${preorders ? "Pre-order request" : "Order request"}</p><h2 id="checkout-title">Your details</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <div class="store-notice">Submitting this form records an order request only. It does not collect payment or confirm payment success.</div>
     ${preorders ? `<p class="modal-footnote">Pre-order requests do not collect payment. The store will confirm fulfilment arrangements separately.</p>` : !canPay ? `<p class="modal-footnote">Payment is not ready yet. Configure an available payment method in Store Settings.</p>` : ""}
-    ${!preorders && methodEnabled("Wave Link") ? `<p class="modal-footnote">Wave manual-link payments are not automatically matched or verified. Keep your order number and wait for Two Twenty to confirm payment.</p>` : ""}
+    ${!preorders && methodEnabled("Wave Link") ? `<section class="checkout-trust"><p class="section-kicker">Shop with Confidence</p><h3>Pay securely using Wave</h3><p>Your payment is made through Wave. Orders are recorded and managed by our team; payment is manually confirmed before an order is marked paid.</p><p>After paying, return to this website. Opening Wave does not automatically confirm payment. Check the amount shown in Wave; product and order details are not added to the link.</p><p>We will communicate order updates. If there is a problem, contact our team to discuss a fair resolution under the store policies.</p><a href="#policies">Read payment and order policies ↗</a></section>` : ""}
+    ${!preorders && hasMultipleProductsWithWaveLinks ? `<p class="store-notice" role="status">Wave links are product-specific and cannot safely cover multiple different products in one order. Remove items to make a single-product order, or choose another payment method.</p>` : ""}
     ${settings.deliverySettings?.instructions ? `<p class="modal-footnote">${escapeHtml(settings.deliverySettings.instructions)}</p>` : ""}
     <form id="checkout-form" data-preorder="${preorders}"><div class="form-grid">
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
@@ -740,7 +799,10 @@ function renderAdminTab() {
         ? `<br><button class="table-action" data-action="verify-wave-payment" data-order-id="${escapeHtml(order.id)}">Check Wave status</button>`
         : "";
       const reconciliation = order.paymentReconciliationRequired ? `<br><strong>Payment requires refund review</strong>` : "";
-      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}<br><button class="table-action" data-action="amend-order" data-order-id="${escapeHtml(order.id)}">Amend customer details</button>${history ? `<details><summary>Amendment history (${order.amendmentHistory.length})</summary><ul>${history}</ul></details>` : ""}</td><td>${escapeHtml(customerName)}<br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerPhone)}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}${order.waveCheckoutStatus ? `<br>Wave checkout: ${escapeHtml(order.waveCheckoutStatus)}` : ""}${order.waveTransactionId ? `<br>Wave transaction: ${escapeHtml(order.waveTransactionId)}` : ""}${reconciliation}${waveCheck}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`;
+      const manualPaymentAction = order.paymentMethod === "Wave Link" && order.paymentStatus !== "Paid" && order.status !== "Cancelled"
+        ? `<br><button class="table-action" data-action="confirm-manual-payment" data-order-id="${escapeHtml(order.id)}">Confirm Wave payment received</button>`
+        : "";
+      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}<br><button class="table-action" data-action="amend-order" data-order-id="${escapeHtml(order.id)}">Amend customer details</button>${history ? `<details><summary>Amendment history (${order.amendmentHistory.length})</summary><ul>${history}</ul></details>` : ""}</td><td>${escapeHtml(customerName)}<br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerPhone)}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Unpaid")}${order.waveCheckoutStatus ? `<br>Wave checkout: ${escapeHtml(order.waveCheckoutStatus)}` : ""}${order.waveTransactionId ? `<br>Wave transaction: ${escapeHtml(order.waveTransactionId)}` : ""}${reconciliation}${waveCheck}${manualPaymentAction}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${statusForDisplay(order.status) === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`;
     }).join("");
     root.innerHTML = `<div class="admin-toolbar"><h2>Customer orders</h2></div>${orders.length ? `<div class="admin-config-notice">Order prices are server-calculated snapshots. Review product lines and customer details before confirming. Delivery fees are required only for delivery orders.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Fulfilment</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>Orders placed by customers will appear here.</p></div>`}`;
     return;
@@ -806,9 +868,7 @@ function renderAdminTab() {
           <label class="form-field full">Available payment methods (comma separated)<input class="field" name="paymentMethods" value="${escapeHtml(settings.availablePaymentMethods?.filter(method => method !== "Wave Link").join(", ") || "WhatsApp, Wave")}"></label>
           <label class="form-field full"><span><input type="checkbox" name="waveCheckoutEnabled" ${settings.waveCheckoutEnabled ? "checked" : ""}> Enable Wave Checkout API</span></label>
           <p class="form-field full modal-footnote">Wave checkout requires a Wave Business API key and a registered signed webhook. Do not enable it until those are configured on the server and Wave confirms support for the store currency.</p>
-          <label class="form-field full"><span><input type="checkbox" name="wavePaymentLinkEnabled" ${settings.availablePaymentMethods?.includes("Wave Link") ? "checked" : ""}> Offer manual Wave payment link at checkout</span></label>
-          <label class="form-field full">Wave payment link (HTTPS)<input class="field" name="wavePaymentUrl" type="url" placeholder="Paste the Wave payment link when available" value="${escapeHtml(social.wavePaymentUrl || "")}"></label>
-          <p class="form-field full modal-footnote">Manual links do not automatically include an order reference, match payments to orders, or verify payment. Administrators must check payment through Wave before confirming an order.</p>
+          <p class="form-field full modal-footnote">Product-specific Wave payment links are managed on each product. They are shown only for eligible single-product orders and are manually confirmed by an administrator.</p>
         </div>
         <section class="settings-section">
           <div class="settings-section-heading"><div><h3>Homepage promotional banners</h3><p>Manage the existing banner and two additional banners from here.</p></div></div>
@@ -822,7 +882,7 @@ function renderAdminTab() {
 function openProductForm(product = null) {
   state.imageObjectUrls.forEach(URL.revokeObjectURL);
   state.imageObjectUrls = [];
-  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], details: "", featured: false, newArrival: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], details: "", condition: "", wavePaymentUrl: "", featured: false, newArrival: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
   const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
@@ -831,6 +891,8 @@ function openProductForm(product = null) {
       <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${categoryOptionGroups(state.adminCategories, p.categoryId)}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
+      <label class="form-field">Condition (optional)<input class="field" name="condition" maxlength="120" value="${escapeHtml(p.condition || "")}" placeholder="For example: New"></label>
+      <label class="form-field">Wave Payment Link (optional)<input class="field" name="wavePaymentUrl" type="url" inputmode="url" placeholder="https://..." value="${escapeHtml(p.wavePaymentUrl || "")}"><small>Paste the exact HTTPS link from Wave Business. The site does not add the product, order or amount to the link.</small></label>
       <div class="form-field full"><span>Product images — enter paths to images committed to the website repository (e.g. assets/products/black-tshirt.jpg)</span><div id="product-images">${(p.images || []).map(image => `<div class="image-path-row" style="display:flex;gap:6px;margin:6px 0"><input class="field image-path" value="${escapeHtml(image)}" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button></div>`).join("")}</div><div class="form-actions"><button class="button button-outline button-small" type="button" data-action="add-image-path">Add image path</button></div><div class="file-preview" id="image-previews"></div></div>
       <div class="form-field full"><span>Size / colour stock variants</span><div id="variant-list">${variantsHtml}</div><button class="button button-outline button-small" type="button" data-action="add-variant">Add size and colour</button></div>
       <label class="form-field"><span><input type="checkbox" name="featured" ${p.featured ? "checked" : ""}> Featured product</span></label><label class="form-field"><span><input type="checkbox" name="newArrival" ${p.newArrival ? "checked" : ""}> New arrival</span></label><label class="form-field"><span><input type="checkbox" name="active" ${p.active === false ? "" : "checked"}> Active and visible in storefront</span></label><label class="form-field"><span><input type="checkbox" name="preorderEnabled" ${p.preorderEnabled ? "checked" : ""}> Enable pre-orders</span></label>
@@ -883,7 +945,7 @@ function updateMenu() {
   if (adminLink) adminLink.hidden = !state.auth.isAdmin;
   const footerAdminLink = document.querySelector("#admin-footer-nav");
   if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
-  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
 }
 
 function route() {
@@ -901,6 +963,7 @@ function route() {
   else if (routeName === "preorders") preordersPage();
   else if (routeName === "product") productPage(decodeURIComponent(routeId || ""));
   else if (routeName === "preorder") preorderPage(decodeURIComponent(routeId || "").split("?")[0]);
+  else if (routeName === "policies") storePoliciesPage();
   else if (routeName === "account") { app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Your Two Twenty account</h2><p>View your profile and live order updates.</p><button class="button" data-action="account">Open account</button></div></section>`; }
   else if (routeName === "admin") state.auth.isAdmin ? adminShell() : app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Admin access is protected.</h2><p>${state.auth.user ? "This signed-in account is not an authorised administrator." : "Sign in with an authorised account to continue."}</p><button class="button" data-action="${state.auth.user ? "account" : "open-signin"}">${state.auth.user ? "View account" : "Sign in"}</button></div></section>`;
   else home();
@@ -916,6 +979,7 @@ function renderState() {
   else if (routeName === "preorders") preordersPage();
   else if (routeName.startsWith("product/")) productPage(decodeURIComponent(routeName.split("/")[1]));
   else if (routeName.startsWith("preorder/")) preorderPage(decodeURIComponent(routeName.split("/")[1]));
+  else if (routeName === "policies") storePoliciesPage();
   else if (state.route === "admin" && state.auth.isAdmin) { adminShell(); }
   updateCheckoutDelivery();
 }
@@ -967,7 +1031,7 @@ function updateCheckoutDelivery() {
 
 async function submitCheckout(form) {
   if (!state.auth.user) throw new Error("Please sign in before checkout.");
-  if (!state.auth.user.emailVerified) throw new Error("Verify your email address before submitting an order.");
+  if (!hasVerifiedCustomerEmail(state.auth.user)) throw new Error("Verify your email address before submitting an order.");
   const data = new FormData(form);
   const deliveryRequired = data.get("deliveryRequired") === "yes";
   const paymentMethod = String(data.get("paymentMethod") || "").trim();
@@ -981,6 +1045,12 @@ async function submitCheckout(form) {
   const ordinary = cart.filter(item => !item.preorder);
   const preorderItems = cart.filter(item => item.preorder);
   if (ordinary.length && preorderItems.length) throw new Error("Pre-orders and in-stock items must be submitted separately. Remove one type of item from your bag first.");
+  if (paymentMethod === "Wave Link") {
+    const productIds = [...new Set(ordinary.map(item => item.productId))];
+    if (productIds.length !== 1 || !secureWavePaymentLink(productById(productIds[0])?.wavePaymentUrl)) {
+      throw new Error("A product-specific Wave payment link can only be used for one product with a configured link. Remove other products or choose another payment method.");
+    }
+  }
   for (const item of ordinary) {
     const product = productById(item.productId);
     const variant = findVariant(product, item.variantId);
@@ -1008,7 +1078,7 @@ async function submitCheckout(form) {
       ? whatsappMessageLink(`Hello Two Twenty, I have submitted a pre-order request${response?.requests?.[0]?.requestNumber ? ` ${response.requests[0].requestNumber}` : ""}.`)
       : paymentMethod === "WhatsApp"
         ? whatsappMessageLink(`Hello Two Twenty, I have submitted order ${response?.orderNumber || ""} for review.`)
-        : paymentMethod === "Wave Link" ? secureExternalLink(state.settings.store?.socialLinks?.wavePaymentUrl)
+        : paymentMethod === "Wave Link" ? secureWavePaymentLink(response?.wavePaymentUrl)
           : paymentMethod === "Wave" ? secureExternalLink(response?.waveLaunchUrl) : "";
     const deliveryLink = !preorderItems.length && deliveryRequired ? deliveryWhatsAppLink(response?.orderNumber || "") : "";
     const totalMessage = !preorderItems.length
@@ -1017,7 +1087,7 @@ async function submitCheckout(form) {
     const confirmationMessage = paymentMethod === "Wave" && !preorderItems.length
         ? "Complete payment in Wave. The store will mark the order paid only after Wave confirms the checkout with its server."
         : paymentMethod === "Wave Link" && !preorderItems.length
-          ? "Your order is Pending. The Wave link is not matched to orders or verified automatically. Use the displayed total, retain your order number, and wait for Two Twenty to confirm payment."
+          ? "Your order has been received and is pending payment confirmation. Use the product-specific Wave link, check the amount shown in Wave, and return here afterward. Payment is confirmed by our team; opening the app does not update this order automatically."
           : "Your request was recorded as Pending. This is not a payment confirmation; the store will follow up using the contact details provided.";
     const paymentButtonLabel = paymentMethod === "Wave Link" ? "Open Wave payment link" : paymentMethod === "Wave" ? "Pay with Wave" : "Continue on WhatsApp";
     overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><h2>Request received</h2></div><p class="modal-footnote">${confirmationMessage}</p>${!preorderItems.length ? `<p class="modal-footnote">Order ${escapeHtml(response?.orderNumber || "")}</p>` : ""}${!preorderItems.length && deliveryRequired ? `<p class="modal-footnote"><strong>Delivery verification code:</strong> <code>${escapeHtml(response?.deliveryVerificationCode || "")}</code><br>Keep this code and show it to the delivery person when your order arrives.</p>` : ""}${totalMessage}${contactLink ? `<a class="button" href="${escapeHtml(contactLink)}" target="_blank" rel="noopener noreferrer">${preorderItems.length ? "Message us on WhatsApp" : paymentButtonLabel}</a>` : ""}${deliveryLink ? `<a class="button button-outline" href="${escapeHtml(deliveryLink)}" target="_blank" rel="noopener noreferrer">Message delivery on WhatsApp</a>` : ""}<button class="button button-outline" data-action="close-overlay">Continue shopping</button></section></div>`;
@@ -1172,6 +1242,15 @@ document.addEventListener("click", async event => {
       }
     });
   } else if (action === "orders") { document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }); }
+  else if (action === "confirm-manual-payment") {
+    if (!confirm("Confirm that you checked the Wave Business account and received payment for this order? This does not initiate a refund or contact the customer.")) return;
+    await withLoading(actionElement, "Confirming payment…", async () => {
+      try {
+        await confirmManualPayment(actionElement.dataset.orderId, state.auth.isAdmin);
+        notify("Wave payment marked as manually confirmed. The order remains pending until you update its order status.", "success");
+      } catch (error) { showError(error); }
+    });
+  }
   else if (action === "verify-wave-payment") {
     await withLoading(actionElement, "Checking Wave…", async () => {
       try {
@@ -1455,7 +1534,7 @@ document.addEventListener("submit", async event => {
       if (unloaded.length) throw new Error(`Could not load product image: ${unloaded[0]}. Check the path and try again.`);
       const variants = [...form.querySelectorAll("[data-variant-row]")].map(row => ({ id: row.querySelector(".variant-id").value, size: row.querySelector(".variant-size").value, color: row.querySelector(".variant-color").value, stock: Number(row.querySelector(".variant-stock").value) }));
       const original = form.dataset.productId ? (findProduct(form.dataset.productId) || state.adminProducts.find(item => item.id === form.dataset.productId)) : {};
-      await saveProduct({ ...original, id: form.dataset.productId, name: data.get("name"), description: data.get("description"), price: data.get("price"), categoryId: data.get("categoryId"), images, variants, active: data.has("active"), featured: data.has("featured"), newArrival: data.has("newArrival"), preorderEnabled: data.has("preorderEnabled"), preorderLimit: data.get("preorderLimit"), expectedArrival: data.get("expectedArrival"), details: data.get("details"), sku: data.get("sku") || form.dataset.productId }, state.auth.isAdmin);
+      await saveProduct({ ...original, id: form.dataset.productId, name: data.get("name"), description: data.get("description"), price: data.get("price"), categoryId: data.get("categoryId"), images, variants, active: data.has("active"), featured: data.has("featured"), newArrival: data.has("newArrival"), preorderEnabled: data.has("preorderEnabled"), preorderLimit: data.get("preorderLimit"), expectedArrival: data.get("expectedArrival"), details: data.get("details"), condition: data.get("condition"), wavePaymentUrl: data.get("wavePaymentUrl"), sku: data.get("sku") || form.dataset.productId }, state.auth.isAdmin);
       overlay.innerHTML = "";
       notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
     } else if (form.id === "category-form") {
@@ -1477,7 +1556,6 @@ document.addEventListener("submit", async event => {
         .split(",")
         .map(method => method.trim())
         .filter(method => method && method !== "Wave Link");
-      if (data.has("wavePaymentLinkEnabled")) paymentMethods.push("Wave Link");
       await saveSettings({
         storeName: data.get("storeName"),
         slogan: data.get("slogan"),
@@ -1486,7 +1564,6 @@ document.addEventListener("submit", async event => {
         whatsappNumber: data.get("whatsappNumber"),
         whatsappUrl: data.get("whatsappUrl"),
         tiktokUrl: data.get("tiktokUrl"),
-        wavePaymentUrl: data.get("wavePaymentUrl"),
         waveCheckoutEnabled: data.has("waveCheckoutEnabled"),
         announcement: data.get("announcement") || "",
         paymentMethods: paymentMethods.join(", "),

@@ -67,8 +67,16 @@ export async function loginWithGoogle() {
   return result.user;
 }
 
+export function hasVerifiedCustomerEmail(user) {
+  if (!user || user.emailVerified !== true) return false;
+  return Boolean(user.email)
+    && Array.isArray(user.providerData)
+    && user.providerData.some(provider => ["google.com", "password"].includes(provider.providerId));
+}
+
 export async function sendCustomerVerificationEmail() {
   if (!auth.currentUser) throw new Error("Sign in before requesting an email verification link.");
+  if (hasVerifiedCustomerEmail(auth.currentUser)) throw new Error("Your Firebase Authentication email is already verified.");
   const continueUrl = new URL(import.meta.env.BASE_URL, window.location.href).href;
   await sendFirebaseEmailVerification(auth.currentUser, { url: continueUrl });
 }
@@ -77,7 +85,7 @@ export async function refreshEmailVerification() {
   if (!auth.currentUser) throw new Error("Sign in again before checking email verification.");
   await reload(auth.currentUser);
   await auth.currentUser.getIdToken(true);
-  if (!auth.currentUser.emailVerified) {
+  if (!hasVerifiedCustomerEmail(auth.currentUser)) {
     const error = new Error("Email verification is still pending. Open the verification link in your inbox, then try again.");
     error.code = "auth/email-not-verified";
     throw error;

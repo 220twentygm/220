@@ -119,6 +119,37 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .brand-banner { background: #efefed; display: flex; justify-content: space-between; align-items: center; gap: 30px; padding: 48px 6%; }
 .brand-banner h2 { font-family: var(--serif); font-size: clamp(27px,4vw,48px); font-weight: 500; letter-spacing: -.06em; margin: 7px 0; }
 .brand-banner p { margin: 0; color: #666; font-size: 12px; }
+.trust-section { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(280px,.9fr); gap: clamp(28px,6vw,88px); padding: clamp(48px,8vw,104px) 5%; border-top: 1px solid var(--line); }
+.trust-copy h2 { margin: 8px 0 14px; font-family: var(--serif); font-size: clamp(30px,4vw,48px); font-weight: 500; letter-spacing: -.05em; }
+.trust-copy > p:not(.section-kicker), .trust-steps p { max-width: 650px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.trust-points { display: grid; gap: 3px; margin: 20px 0; }
+.trust-points p { display: flex; gap: 10px; align-items: flex-start; margin: 0; font-size: 12px; line-height: 1.8; }
+.trust-points span { color: #536956; font-weight: 600; }
+.trust-support-link { margin-left: 14px; }
+.trust-contact-note { color: var(--muted); font-size: 11px; }
+.trust-steps { display: grid; align-content: center; gap: 0; padding: 0; margin: 0; list-style: none; }
+.trust-steps li { display: flex; gap: 18px; padding: 20px 0; border-bottom: 1px solid var(--line); }
+.trust-steps li > span { color: var(--muted); font-size: 10px; letter-spacing: .12em; }
+.trust-steps strong { font-size: 13px; font-weight: 500; }
+.trust-steps p { margin: 6px 0 0; font-size: 11px; }
+.product-wave-payment { display: grid; gap: 8px; margin: 16px 0; }
+.product-wave-payment .button { width: 100%; }
+.product-trust-note { display: grid; gap: 6px; padding: 15px; margin-top: 22px; background: var(--wash); font-size: 11px; line-height: 1.65; }
+.product-trust-note strong { font-size: 12px; font-weight: 500; }
+.product-trust-note a, .cart-trust-note a, .checkout-trust a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.cart-trust-note { padding: 12px; background: var(--wash); color: var(--muted); font-size: 10px; line-height: 1.7; }
+.checkout-trust { padding: 17px; border: 1px solid var(--line); background: #fcfcfb; font-size: 11px; line-height: 1.75; }
+.checkout-trust h3 { margin: 4px 0 8px; font-size: 16px; font-weight: 500; }
+.checkout-trust p { margin: 8px 0; }
+.checkout-trust .section-kicker { color: var(--muted); font-size: 9px; }
+.policy-page { max-width: 1020px; }
+.policy-intro { margin-bottom: 20px; }
+.policy-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 38px; border-top: 1px solid var(--line); }
+.policy-list section { padding: 22px 0; border-bottom: 1px solid var(--line); }
+.policy-list h2 { margin: 0 0 9px; font-size: 15px; font-weight: 500; }
+.policy-list p, .policy-review-note { color: var(--muted); font-size: 11px; line-height: 1.8; }
+.policy-review-note { padding: 14px; background: var(--wash); }
+.order-payment-note { padding: 9px 11px; background: var(--wash); }
 .promo-banners { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 24px 5.2%; }
 .promo-banner { display: flex; min-height: 235px; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 28px; background: #efefed; }
 .promo-banner:only-child { grid-column: 1/-1; min-height: 180px; flex-direction: row; align-items: center; }
@@ -326,6 +357,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .promo-banners { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .promo-settings-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .brand-story { padding-left: 6%; padding-right: 6%; }
+  .trust-section { grid-template-columns: 1fr 1fr; gap: 30px; }
 }
 @media (max-width: 480px) {
   .email-verification-panel { padding: 14px; }
@@ -376,6 +408,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .promo-banner, .promo-banner:only-child { min-height: 0; flex-direction: column; align-items: flex-start; padding: 24px; }
   .brand-story { grid-template-columns: 1fr; gap: 18px; padding: 55px 20px; }
   .brand-story-heading h2 { font-size: 38px; }
+  .trust-section { grid-template-columns: 1fr; gap: 20px; padding: 52px 20px; }
+  .trust-steps li { padding: 15px 0; }
+  .policy-list { grid-template-columns: 1fr; }
   .page-shell { padding: 34px 18px 65px; }
   .catalog-loading { min-height: 65vh; padding: 32px 18px 55px; }
   .catalog-loading-copy { gap: 12px; margin-bottom: 22px; }

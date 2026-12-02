@@ -5,6 +5,7 @@ const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { createHash, randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
 const { formatWaveAmount, validateWaveSession, verifyWaveWebhookSignature } = require("./wave");
+const { hasTrustedVerifiedEmail } = require("./auth-policy");
 
 if (getApps().length === 0) initializeApp();
 const db = getFirestore();
@@ -53,7 +54,7 @@ async function requireVerifiedUser(request) {
   if (authUser.disabled) {
     throw new HttpsError("permission-denied", "This account is disabled. Contact the store for help.");
   }
-  if (authUser.emailVerified !== true) {
+  if (!hasTrustedVerifiedEmail(authUser)) {
     throw new HttpsError("failed-precondition", "Verify your email address before placing an order.");
   }
   return uid;
@@ -404,19 +405,17 @@ exports.createOrder = onCall(async request => {
         deliveryFee: existing.deliveryFee,
         total: existing.total,
         currency: existing.currency || "GMD",
+        wavePaymentUrl: existing.wavePaymentUrl || "",
         deliveryVerificationCode: existing.deliveryVerificationCode || generatedDeliveryCode
       };
     }
     const settingsSnapshot = await transaction.get(db.doc("settings/store"));
     const settings = settingsSnapshot.exists ? settingsSnapshot.data() : {};
     const paymentMethods = Array.isArray(settings.availablePaymentMethods) ? settings.availablePaymentMethods : [];
-    if (!paymentMethods.includes(paymentMethod)) {
+    if (!paymentMethods.includes(paymentMethod) && paymentMethod !== "Wave Link") {
       throw new HttpsError("failed-precondition", "That payment method is no longer available. Refresh checkout and choose a configured method.");
     }
     const paymentLinks = settings.socialLinks || {};
-    if (paymentMethod === "Wave Link" && !isHttpsLink(paymentLinks.wavePaymentUrl)) {
-      throw new HttpsError("failed-precondition", "The manual Wave payment link is not configured.");
-    }
     if (paymentMethod === "WhatsApp" && !isHttpsLink(paymentLinks.whatsappUrl)) {
       throw new HttpsError("failed-precondition", "WhatsApp payment is not available until the store adds its account link.");
     }
@@ -475,6 +474,18 @@ exports.createOrder = onCall(async request => {
     const orderNumber = generatedOrderNumber;
     const subtotal = Math.round(total * 100) / 100;
     const orderTotal = deliveryFee === null ? null : Math.round((total + deliveryFee) * 100) / 100;
+    const uniqueProductIds = [...new Set(lineItems.map(item => item.productId))];
+    let wavePaymentUrl = "";
+    if (paymentMethod === "Wave Link") {
+      if (uniqueProductIds.length !== 1) {
+        throw new HttpsError("failed-precondition", "A product-specific Wave payment link can only be used for one product per order. Place separate orders or choose another payment method.");
+      }
+      const selectedProduct = snapshots[requested.findIndex(item => item.productId === uniqueProductIds[0])]?.data();
+      if (!isHttpsLink(selectedProduct?.wavePaymentUrl)) {
+        throw new HttpsError("failed-precondition", "This product does not have a valid Wave payment link.");
+      }
+      wavePaymentUrl = String(selectedProduct.wavePaymentUrl).trim();
+    }
     transaction.set(orderRef, {
       orderId: orderRef.id,
       orderNumber,
@@ -493,6 +504,7 @@ exports.createOrder = onCall(async request => {
       total: orderTotal,
       paymentMethod,
       paymentStatus: "Unpaid",
+      ...(wavePaymentUrl ? { wavePaymentUrl } : {}),
       waveCheckoutStatus: paymentMethod === "Wave" ? "Not Started" : null,
       deliveryVerificationCode: generatedDeliveryCode,
       deliveryVerificationUsedAt: null,
@@ -509,6 +521,7 @@ exports.createOrder = onCall(async request => {
       deliveryFee,
       total: orderTotal,
       currency: settings.currency || "GMD",
+      wavePaymentUrl,
       deliveryVerificationCode: generatedDeliveryCode
     };
   });
@@ -606,8 +619,15 @@ exports.setOrderStatus = onCall(async request => {
       && order.paymentMethod === "Wave" && order.paymentStatus !== "Paid") {
       throw new HttpsError("failed-precondition", "Confirm this Wave order only after Wave payment has been verified.");
     }
+    if (status === "Confirmed" && previousStatus === "Pending"
+      && order.paymentMethod === "Wave Link" && order.paymentStatus !== "Paid") {
+      throw new HttpsError("failed-precondition", "Confirm this order only after an administrator has manually confirmed receipt of the Wave payment.");
+    }
     if (status === "Cancelled" && order.paymentMethod === "Wave" && order.paymentStatus === "Paid") {
       throw new HttpsError("failed-precondition", "This Wave order is already paid. Refund it through the Wave Business Portal before cancelling.");
+    }
+    if (status === "Cancelled" && order.paymentMethod === "Wave Link" && order.paymentStatus === "Paid") {
+      throw new HttpsError("failed-precondition", "This Wave Link order is marked paid. Review the store's resolution policy before cancelling.");
     }
     if (status === "Cancelled" && order.paymentMethod === "Wave" && order.waveCheckoutSessionId
       && !["expired", "cancelled", "canceled", "failed"].includes(String(order.waveCheckoutStatus || "").toLowerCase())) {
@@ -694,6 +714,35 @@ exports.setOrderStatus = onCall(async request => {
     transaction.update(orderRef, update);
   });
   return { success: true };
+});
+
+exports.confirmManualPayment = onCall(async request => {
+  const uid = await requireVerifiedUser(request);
+  await requireAdmin(uid);
+  const orderId = String(request.data?.orderId || "");
+  if (!/^[A-Za-z0-9_-]{1,150}$/.test(orderId)) {
+    throw new HttpsError("invalid-argument", "Order ID is invalid.");
+  }
+  const orderRef = db.doc(`orders/${orderId}`);
+  await db.runTransaction(async transaction => {
+    const snapshot = await transaction.get(orderRef);
+    if (!snapshot.exists) throw new HttpsError("not-found", "Order was not found.");
+    const order = snapshot.data();
+    if (order.paymentMethod !== "Wave Link") {
+      throw new HttpsError("failed-precondition", "Only product-specific manual Wave Link payments can be confirmed here.");
+    }
+    if (order.status === "Cancelled") {
+      throw new HttpsError("failed-precondition", "A cancelled order cannot be marked as paid.");
+    }
+    if (order.paymentStatus === "Paid") return;
+    transaction.update(orderRef, {
+      paymentStatus: "Paid",
+      paymentConfirmedAt: FieldValue.serverTimestamp(),
+      paymentConfirmedBy: uid,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+  });
+  return { success: true, paymentStatus: "Paid" };
 });
 
 exports.setPreorderStatus = onCall(async request => {

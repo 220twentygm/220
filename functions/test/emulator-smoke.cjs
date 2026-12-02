@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { hasTrustedVerifiedEmail } = require("../auth-policy");
 
 initializeApp({ projectId: "demo-twotwenty" });
 const db = getFirestore();
@@ -74,6 +75,32 @@ function variantFields(stock) {
 }
 
 async function main() {
+  assert.equal(hasTrustedVerifiedEmail({
+    email: "google@example.test",
+    emailVerified: true,
+    providerData: [{ providerId: "google.com" }]
+  }), true, "Firebase-confirmed Google identities with verified email are trusted");
+  assert.equal(hasTrustedVerifiedEmail({
+    email: "google-unverified@example.test",
+    emailVerified: false,
+    providerData: [{ providerId: "google.com" }]
+  }), false, "Google provider metadata cannot bypass an unverified Auth email");
+  assert.equal(hasTrustedVerifiedEmail({
+    email: "password@example.test",
+    emailVerified: false,
+    providerData: [{ providerId: "password" }]
+  }), false, "unverified email/password accounts remain blocked");
+  assert.equal(hasTrustedVerifiedEmail({
+    email: "password-verified@example.test",
+    emailVerified: true,
+    providerData: [{ providerId: "password" }]
+  }), true, "verified email/password accounts retain access");
+  assert.equal(hasTrustedVerifiedEmail({
+    email: "other-provider@example.test",
+    emailVerified: true,
+    providerData: [{ providerId: "untrusted-provider" }]
+  }), false, "an unrecognized sign-in provider does not inherit customer verification access");
+
   const adminUser = await verifyAuthUser(await createAuthUser("admin@example.test"));
   const unverifiedAdmin = await createAuthUser("unverified-admin@example.test");
   const unverifiedCustomer = await createAuthUser("unverified-customer@example.test");
@@ -227,6 +254,7 @@ async function main() {
     name: { stringValue: "Admin Product" },
     active: { booleanValue: true },
     price: { doubleValue: 50 },
+    wavePaymentUrl: { stringValue: "https://pay.wave.com/admin-product-link" },
     variants: variantFields(4)
   };
   const createProduct = await fetch(adminProductUrl, {
@@ -252,7 +280,14 @@ async function main() {
   const updatedProduct = await updateProduct.json();
   assert.equal(updatedProduct.fields.name.stringValue, "Updated Product");
   assert.equal(updatedProduct.fields.price.doubleValue, 60);
+  assert.equal(updatedProduct.fields.wavePaymentUrl.stringValue, "https://pay.wave.com/admin-product-link", "admins can save the product-specific Wave URL");
   assert.equal(updatedProduct.fields.variants.arrayValue.values[0].mapValue.fields.stock.integerValue, "2");
+  const customerWaveLinkWrite = await fetch(`${firestoreApi}/products/admin-managed?updateMask.fieldPaths=wavePaymentUrl`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
+    body: JSON.stringify({ fields: { wavePaymentUrl: { stringValue: "https://pay.wave.com/attacker-link" } } })
+  });
+  assert.equal(customerWaveLinkWrite.status, 403, "customers cannot change product Wave links");
   const deleteProduct = await fetch(`${firestoreApi}/products/admin-managed`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${adminUser.idToken}` }
@@ -322,16 +357,34 @@ async function main() {
   const second = await callFunction("createOrder", { ...orderData, requestId: "smoke-order-request-0002" }, customer.idToken);
   assert.equal((await db.collection("orders").get()).size, 2, "duplicate submission must not create another order");
   assert.notEqual(first.deliveryVerificationCode, second.deliveryVerificationCode, "different orders receive different delivery codes");
-  await db.doc("settings/store").update({ availablePaymentMethods: ["Test method", "Wave Link"] });
   await assert.rejects(
     callFunction("createOrder", {
       ...orderData,
       requestId: "smoke-order-manual-wave-link-missing-url",
       paymentMethod: "Wave Link"
     }, customer.idToken),
-    /manual Wave payment link is not configured/
+    /product does not have a valid Wave payment link/
   );
-  await db.doc("settings/store").update({ "socialLinks.wavePaymentUrl": "https://pay.wave.com/example" });
+  await db.doc("products/smoke-product").update({ wavePaymentUrl: "https://pay.wave.com/smoke-product" });
+  await db.doc("products/smoke-product-two").set({
+    name: "Second smoke product",
+    active: true,
+    price: 25,
+    wavePaymentUrl: "https://pay.wave.com/smoke-product-two",
+    variants: [{ id: "s-black", size: "S", color: "Black", stock: 5 }]
+  });
+  await assert.rejects(
+    callFunction("createOrder", {
+      ...orderData,
+      requestId: "smoke-order-multi-product-wave-link",
+      items: [
+        { productId: "smoke-product", variantId: "m-black", quantity: 1 },
+        { productId: "smoke-product-two", variantId: "s-black", quantity: 1 }
+      ],
+      paymentMethod: "Wave Link"
+    }, customer.idToken),
+    /only be used for one product per order/
+  );
   const manualWaveOrder = await callFunction("createOrder", {
     ...orderData,
     requestId: "smoke-order-manual-wave-link-0001",
@@ -339,12 +392,25 @@ async function main() {
   }, customer.idToken);
   const savedManualWaveOrder = (await db.doc(`orders/${manualWaveOrder.orderId}`).get()).data();
   assert.equal(savedManualWaveOrder.paymentMethod, "Wave Link", "a configured manual Wave link can create a pending order");
+  assert.equal(manualWaveOrder.wavePaymentUrl, "https://pay.wave.com/smoke-product", "server returns the exact product Wave URL");
+  assert.equal(savedManualWaveOrder.wavePaymentUrl, "https://pay.wave.com/smoke-product", "orders preserve the applicable Wave URL snapshot");
+  assert.equal(savedManualWaveOrder.paymentStatus, "Unpaid", "opening/creating the Wave-link order does not mark payment paid");
   assert.equal(savedManualWaveOrder.waveCheckoutSessionId, undefined, "manual Wave links do not create an API checkout session");
+  await assert.rejects(
+    callFunction("setOrderStatus", { orderId: manualWaveOrder.orderId, status: "Confirmed" }, adminUser.idToken),
+    /manually confirmed receipt/
+  );
+  await assert.rejects(
+    callFunction("confirmManualPayment", { orderId: manualWaveOrder.orderId }, customer.idToken),
+    /administrator/
+  );
+  await callFunction("confirmManualPayment", { orderId: manualWaveOrder.orderId }, adminUser.idToken);
+  const paymentConfirmedOrder = (await db.doc(`orders/${manualWaveOrder.orderId}`).get()).data();
+  assert.equal(paymentConfirmedOrder.paymentStatus, "Paid", "only the admin confirmation action marks manual payment paid");
+  assert.equal(paymentConfirmedOrder.status, "Pending", "manual payment confirmation does not automatically confirm the order");
   await db.doc(`orders/${manualWaveOrder.orderId}`).delete();
-  await db.doc("settings/store").update({
-    availablePaymentMethods: ["Test method"],
-    "socialLinks.wavePaymentUrl": FieldValue.delete()
-  });
+  await db.doc("products/smoke-product").update({ wavePaymentUrl: FieldValue.delete() });
+  await db.doc("products/smoke-product-two").delete();
   await assert.rejects(
     callFunction("amendOrder", { orderId: first.orderId, reason: "Unauthorized change", changes: { customerPhone: "5550101" } }, customer.idToken),
     /administrator/
@@ -648,7 +714,7 @@ async function main() {
   assert.equal(afterPreorderCancellation.data().preorderReserved, 0, "pre-order cancellation releases its reserved limit");
   assert.equal(afterPreorderCancellation.data().variants[0].stock, 3, "pre-orders do not mutate physical stock");
   assert.equal(preorderResult.requests.length, 1);
-  console.log("Firebase emulator checks passed: built-in email verification links, verified and unverified order gates, protected legacy challenge records; admin permissions, order ownership and amendments, delivery verification, idempotency, atomic stock workflows, and pre-orders.");
+  console.log("Firebase emulator checks passed: built-in email verification links, trusted Google/password provider policy, verified and unverified order gates, protected legacy challenge records, admin-only product Wave links, single-product manual Wave orders and confirmation, admin permissions, order ownership and amendments, delivery verification, idempotency, atomic stock workflows, and pre-orders.");
 }
 
 main().catch(error => {

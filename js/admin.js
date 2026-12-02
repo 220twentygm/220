@@ -17,8 +17,21 @@ const secureLink = (value, label) => {
   return url.href;
 };
 
+const wavePaymentLink = value => {
+  const link = String(value || "").trim();
+  if (!link) return "";
+  let url;
+  try { url = new URL(link); }
+  catch { throw new Error("Wave Payment Link must be a complete HTTPS URL."); }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
+    throw new Error("Wave Payment Link must be a complete HTTPS URL without credentials.");
+  }
+  return link;
+};
+
 export async function saveProduct(product, isAdmin) {
   requireAdmin(isAdmin);
+  const paymentUrl = wavePaymentLink(product.wavePaymentUrl);
   const images = Array.isArray(product.images) ? product.images.filter(Boolean).map(image => String(image).trim()) : [];
   if (!images.every(repositoryImagePath)) throw new Error("Use repository image paths such as assets/products/black-hoodie.jpg. Local computer paths and external URLs are not supported.");
   const variants = Array.isArray(product.variants) ? product.variants : [];
@@ -44,6 +57,8 @@ export async function saveProduct(product, isAdmin) {
     expectedArrival: product.expectedArrival || "",
     sku: String(product.sku || "").trim(),
     details: String(product.details || "").trim(),
+    condition: String(product.condition || "").trim(),
+    wavePaymentUrl: paymentUrl,
     updatedAt: serverTimestamp()
   };
   const variantIds = clean.variants.map(item => item.id);
@@ -147,8 +162,7 @@ export async function saveSettings(settings, isAdmin) {
     whatsappNumber: String(settings.whatsappNumber || "").trim(),
     socialLinks: {
       whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
-      tiktokUrl: secureLink(settings.tiktokUrl, "TikTok"),
-      wavePaymentUrl: secureLink(settings.wavePaymentUrl, "Wave payment")
+      tiktokUrl: secureLink(settings.tiktokUrl, "TikTok")
     },
     availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))],
     waveCheckoutEnabled: Boolean(settings.waveCheckoutEnabled),
@@ -206,6 +220,12 @@ export async function updateOrderStatus(orderId, status, isAdmin) {
   requireAdmin(isAdmin);
   const callable = httpsCallable(functions, "setOrderStatus");
   await callable({ orderId, status });
+}
+
+export async function confirmManualPayment(orderId, isAdmin) {
+  requireAdmin(isAdmin);
+  const callable = httpsCallable(functions, "confirmManualPayment");
+  return (await callable({ orderId })).data;
 }
 
 export async function updatePreorderStatus(preorderId, status, isAdmin) {
