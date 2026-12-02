@@ -1,6 +1,5 @@
-import { addDoc, collection, deleteDoc, doc, getDoc, onSnapshot, query, serverTimestamp, setDoc, where } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
-import { auth, db, functions, firebaseReady } from "./firebase.ts";
+import { collection, deleteDoc, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
+import { auth, db, firebaseReady } from "./firebase.ts";
 
 function requireAdmin(isAdmin) {
   if (!firebaseReady || !auth.currentUser || !isAdmin) throw new Error("Administrator access is required.");
@@ -20,6 +19,7 @@ const secureLink = (value, label) => {
 const wavePaymentLink = value => {
   const link = String(value || "").trim();
   if (!link) return "";
+  if (link.length > 2048) throw new Error("Wave Payment Link must be 2048 characters or fewer.");
   let url;
   try { url = new URL(link); }
   catch { throw new Error("Wave Payment Link must be a complete HTTPS URL."); }
@@ -58,7 +58,7 @@ export async function saveProduct(product, isAdmin) {
     sku: String(product.sku || "").trim(),
     details: String(product.details || "").trim(),
     condition: String(product.condition || "").trim(),
-    wavePaymentUrl: paymentUrl,
+    wavePaymentUrl: null,
     updatedAt: serverTimestamp()
   };
   const variantIds = clean.variants.map(item => item.id);
@@ -68,13 +68,47 @@ export async function saveProduct(product, isAdmin) {
     || new Set(variantIds).size !== variantIds.length || new Set(variantPairs).size !== variantPairs.length) {
     throw new Error("Add a product name, valid price, and complete size/colour variants.");
   }
-  if (product.id) await setDoc(doc(db, "products", product.id), clean, { merge: true });
-  else await addDoc(collection(db, "products"), { ...clean, createdAt: serverTimestamp() });
+  const productRef = product.id ? doc(db, "products", product.id) : doc(collection(db, "products"));
+  const paymentLinkRef = doc(db, "productPaymentLinks", productRef.id);
+  const batch = writeBatch(db);
+  if (product.id) batch.set(productRef, clean, { merge: true });
+  else batch.set(productRef, { ...clean, createdAt: serverTimestamp() });
+  const archivedLinks = [...new Set((Array.isArray(product.preservedWavePaymentUrls)
+    ? product.preservedWavePaymentUrls.map(url => wavePaymentLink(url))
+    : []).filter(Boolean))];
+  if (!(product.wavePaymentConflict === true && product.resolveWavePaymentConflict !== true)) {
+    const previousLink = wavePaymentLink(product.adminCurrentWavePaymentUrl || product.wavePaymentUrl);
+    if ((product.wavePaymentConflict === true || archivedLinks.length) && previousLink && previousLink !== paymentUrl) {
+      archivedLinks.push(previousLink);
+    }
+    const preservedWavePaymentUrls = [...new Set(archivedLinks)].filter(url => url !== paymentUrl);
+    if (preservedWavePaymentUrls.length > 20) {
+      throw new Error("This product has more than 20 preserved Wave links. Review the admin-only link history before saving.");
+    }
+    if (paymentUrl || preservedWavePaymentUrls.length) {
+      batch.set(paymentLinkRef, {
+        productId: productRef.id,
+        wavePaymentUrl: paymentUrl,
+        ...(preservedWavePaymentUrls.length ? { preservedWavePaymentUrls } : {}),
+        migrationStatus: product.wavePaymentConflict === true
+          ? paymentUrl ? "resolved" : "inactive"
+          : preservedWavePaymentUrls.length ? paymentUrl ? "resolved" : "inactive" : "active",
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      batch.delete(paymentLinkRef);
+    }
+  }
+  await batch.commit();
+  return productRef.id;
 }
 
 export async function deleteProduct(productId, isAdmin) {
   requireAdmin(isAdmin);
-  await deleteDoc(doc(db, "products", productId));
+  const batch = writeBatch(db);
+  batch.delete(doc(db, "products", productId));
+  batch.delete(doc(db, "productPaymentLinks", productId));
+  await batch.commit();
 }
 
 export async function saveCategory(category, isAdmin) {
@@ -119,15 +153,15 @@ export async function saveDeliverySettings(settings, isAdmin) {
   if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
     throw new Error("Enter a non-negative default delivery fee or leave the field empty.");
   }
-  const callable = httpsCallable(functions, "saveDeliverySettings");
-  await callable({
-    deliveryWhatsAppNumber: phone,
-    deliveryFee,
-    deliveryInstructions: String(settings.deliveryInstructions || "").trim(),
-    deliveryZones: zones,
-    deliveryAgentUid: String(settings.deliveryAgentUid || "").trim(),
-    deliveryAgentEnabled: Boolean(settings.deliveryAgentEnabled)
-  });
+  await setDoc(doc(db, "settings", "store"), {
+    deliverySettings: {
+      deliveryWhatsAppNumber: phone,
+      deliveryFee,
+      instructions: String(settings.deliveryInstructions || "").trim(),
+      zones
+    },
+    updatedAt: serverTimestamp()
+  }, { merge: true });
 }
 
 export async function removeCategory(categoryId, isAdmin) {
@@ -164,8 +198,10 @@ export async function saveSettings(settings, isAdmin) {
       whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
       tiktokUrl: secureLink(settings.tiktokUrl, "TikTok")
     },
-    availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))],
-    waveCheckoutEnabled: Boolean(settings.waveCheckoutEnabled),
+    ...(settings.paymentMethods !== undefined ? {
+      availablePaymentMethods: [...new Set((Array.isArray(settings.paymentMethods) ? settings.paymentMethods : String(settings.paymentMethods || "").split(",")).map(value => String(value).trim()).filter(Boolean))]
+    } : {}),
+    ...(settings.waveCheckoutEnabled !== undefined ? { waveCheckoutEnabled: Boolean(settings.waveCheckoutEnabled) } : {}),
     homepage: {
       announcement: String(settings.announcement || "").trim(),
       banners,
@@ -188,6 +224,80 @@ export function watchAdminCollection(name, callback, onError) {
   return onSnapshot(collection(db, name), snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
+export async function migrateLegacyWavePaymentLinks(products, isAdmin) {
+  requireAdmin(isAdmin);
+  let migrated = 0;
+  let normalized = 0;
+  let conflicts = 0;
+  for (const product of products) {
+    const productId = String(product.id || "");
+    if (!productId || productId.includes("/")) throw new Error("A product has an invalid ID; migration stopped without changing that product.");
+    const result = await runTransaction(db, async transaction => {
+      const productRef = doc(db, "products", productId);
+      const linkRef = doc(db, "productPaymentLinks", productId);
+      const [productSnapshot, linkSnapshot] = await Promise.all([
+        transaction.get(productRef),
+        transaction.get(linkRef)
+      ]);
+      if (!productSnapshot.exists()) return "missing";
+      const productData = productSnapshot.data();
+      const currentValue = productData.wavePaymentUrl;
+      if (currentValue !== null && currentValue !== undefined && typeof currentValue !== "string") {
+        throw new Error(`The legacy Wave link for ${productData.name || productId} is not text. It was left unchanged for manual review.`);
+      }
+      const legacyUrl = wavePaymentLink(currentValue);
+      const needsNormalization = currentValue !== null;
+      if (linkSnapshot.exists()) {
+        const linkData = linkSnapshot.data();
+        if (linkData.productId !== productId) {
+          throw new Error(`The private Wave link record for ${productData.name || productId} has a mismatched product ID. It was left unchanged for manual review.`);
+        }
+        const existingUrl = wavePaymentLink(linkData.wavePaymentUrl);
+        const archivedUrls = Array.isArray(linkData.preservedWavePaymentUrls)
+          ? linkData.preservedWavePaymentUrls.map(url => wavePaymentLink(url)).filter(Boolean)
+          : [];
+        if (legacyUrl && existingUrl && existingUrl !== legacyUrl) {
+          const preservedWavePaymentUrls = [...new Set([...archivedUrls, legacyUrl])]
+            .filter(url => url !== existingUrl);
+          transaction.update(linkRef, {
+            preservedWavePaymentUrls,
+            migrationStatus: "needs_review",
+            updatedAt: serverTimestamp()
+          });
+          transaction.update(productRef, { wavePaymentUrl: null, updatedAt: serverTimestamp() });
+          return "conflict";
+        }
+        if (legacyUrl && !existingUrl) {
+          transaction.update(linkRef, {
+            wavePaymentUrl: legacyUrl,
+            migrationStatus: archivedUrls.length ? "needs_review" : "active",
+            updatedAt: serverTimestamp()
+          });
+        }
+      } else if (legacyUrl) {
+        transaction.set(linkRef, {
+          productId,
+          wavePaymentUrl: legacyUrl,
+          migrationStatus: "active",
+          updatedAt: serverTimestamp()
+        });
+      }
+      if (needsNormalization) {
+        transaction.update(productRef, {
+          wavePaymentUrl: null,
+          updatedAt: serverTimestamp()
+        });
+        return legacyUrl ? linkSnapshot.exists() ? "reconciled" : "migrated" : "normalized";
+      }
+      return "unchanged";
+    });
+    if (result === "migrated") migrated += 1;
+    else if (result === "normalized") normalized += 1;
+    else if (result === "conflict") conflicts += 1;
+  }
+  return { migrated, normalized, conflicts };
+}
+
 export function watchCustomerOrders(uid, callback, onError) {
   if (!firebaseReady) {
     onError(new Error("Connect Firebase to view orders."));
@@ -195,6 +305,23 @@ export function watchCustomerOrders(uid, callback, onError) {
   }
   const queryRef = query(collection(db, "orders"), where("customerUid", "==", uid));
   return onSnapshot(queryRef, snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
+}
+
+export function watchCustomerOrderRequests(uid, callback, onError) {
+  if (!firebaseReady) {
+    onError(new Error("Connect Firebase to view order requests."));
+    return () => {};
+  }
+  const queryRef = query(collection(db, "orderRequests"), where("customerUid", "==", uid));
+  return onSnapshot(queryRef, snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
+}
+
+export function watchOrderRequests(callback, onError) {
+  if (!firebaseReady) {
+    onError(new Error("Connect Firebase to manage order requests."));
+    return () => {};
+  }
+  return onSnapshot(collection(db, "orderRequests"), snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
 export function watchDeliveryAgent(uid, callback, onError) {
@@ -218,47 +345,542 @@ export function watchCustomerPreorders(uid, callback, onError) {
 
 export async function updateOrderStatus(orderId, status, isAdmin) {
   requireAdmin(isAdmin);
-  const callable = httpsCallable(functions, "setOrderStatus");
-  await callable({ orderId, status });
+  const orderRef = doc(db, "orders", orderId);
+  const allowed = new Set(["Awaiting payment", "Preparing", "Ready", "Completed", "Cancelled"]);
+  if (!allowed.has(status)) throw new Error("Choose a valid order status.");
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(orderRef);
+    if (!snapshot.exists()) throw new Error("Order was not found.");
+    const order = snapshot.data();
+    const storedStatus = String(order.status || "");
+    const current = ({
+      received: "Pending",
+      pending: "Pending",
+      confirmed: "Confirmed",
+      preparing: "Preparing",
+      processing: "Preparing",
+      ready: "Ready",
+      "ready for delivery": "Ready",
+      completed: "Completed",
+      delivered: "Completed",
+      cancelled: "Cancelled"
+    })[storedStatus.toLowerCase()] || storedStatus;
+    const inventoryCommitted = typeof order.inventoryCommitted === "boolean"
+      ? order.inventoryCommitted
+      : true;
+    const transitions = {
+      "Awaiting payment": ["Cancelled"],
+      "Payment confirmed": ["Preparing", "Cancelled"],
+      Preparing: ["Ready", "Cancelled"],
+      Ready: ["Completed", "Cancelled"],
+      Pending: ["Preparing", "Cancelled"],
+      Confirmed: ["Preparing", "Cancelled"],
+      Processing: ["Ready", "Cancelled"],
+      "Ready for Delivery": ["Completed", "Cancelled"]
+    };
+    if (current === status) return;
+    if (!transitions[current]?.includes(status)) {
+      throw new Error(`Cannot change an order from ${storedStatus} to ${status}.`);
+    }
+    if (status === "Preparing" && order.paymentStatus !== "Paid") {
+      throw new Error("Confirm receipt of payment before preparing this order.");
+    }
+    if (status === "Cancelled" && order.paymentStatus === "Paid") {
+      throw new Error("This order is marked paid. Resolve payment through Wave before cancelling it.");
+    }
+    const updates = { status, updatedAt: serverTimestamp() };
+    if (status === "Preparing" && !inventoryCommitted && order.preorderReserved !== true) {
+      if (order.inventoryReleased === true) {
+        throw new Error("This order's inventory was already released and cannot be reserved again.");
+      }
+      const items = order.products || order.items || [];
+      if (!Array.isArray(items) || !items.length || items.length > 20) {
+        throw new Error("This legacy order has invalid items and cannot reserve inventory.");
+      }
+      const quantities = new Map();
+      for (const item of items) {
+        const productId = String(item?.productId || "");
+        const variantId = String(item?.variantId || "");
+        const quantity = item?.quantity;
+        if (!productId || productId.includes("/") || !variantId || !Number.isInteger(quantity) || quantity < 1) {
+          throw new Error("This legacy order has an invalid product, variant, or quantity and cannot reserve inventory.");
+        }
+        const key = `${productId}\u0000${variantId}`;
+        quantities.set(key, (quantities.get(key) || 0) + quantity);
+      }
+      const productIds = [...new Set(items.map(item => String(item.productId)))];
+      const products = await Promise.all(productIds.map(productId => transaction.get(doc(db, "products", productId))));
+      const productData = new Map(products.filter(product => product.exists()).map(product => [product.id, product.data()]));
+      if (productData.size !== productIds.length) {
+        throw new Error("A product in this legacy order is no longer available; review it before processing.");
+      }
+      for (const [productId, product] of productData) {
+        const variants = Array.isArray(product.variants) ? product.variants.map(variant => ({ ...variant })) : [];
+        for (const [key, quantity] of quantities) {
+          const [itemProductId, variantId] = key.split("\u0000");
+          if (itemProductId !== productId) continue;
+          const item = items.find(row => String(row.productId) === productId
+            && (String(row.variantId) === variantId
+              || (row.selectedSize && row.selectedColor
+                && variants.some(variant => variant.id === variantId
+                  && variant.size === row.selectedSize && variant.color === row.selectedColor))));
+          const variant = variants.find(row => row.id === variantId
+            || (item?.selectedSize && item?.selectedColor
+              && row.size === item.selectedSize && row.color === item.selectedColor));
+          if (!variant || !Number.isInteger(Number(variant.stock)) || Number(variant.stock) < quantity) {
+            throw new Error(`${product.name || "A product"} no longer has enough stock to process this legacy order.`);
+          }
+          variant.stock = Number(variant.stock) - quantity;
+        }
+        transaction.update(doc(db, "products", productId), {
+          variants,
+          updatedAt: serverTimestamp()
+        });
+      }
+      updates.inventoryCommitted = true;
+      updates.inventoryReleased = false;
+    }
+    if (status === "Cancelled" && order.inventoryReleased !== true
+      && (inventoryCommitted || order.preorderReserved === true)) {
+      const items = order.products || order.items || [];
+      if (!Array.isArray(items) || !items.length || items.length > 20) {
+        throw new Error("This order has invalid items and its inventory cannot be safely released.");
+      }
+      const quantities = new Map();
+      for (const item of items) {
+        const productId = String(item?.productId || "");
+        const variantId = String(item?.variantId || "");
+        const quantity = item?.quantity;
+        if (!productId || productId.includes("/") || !Number.isInteger(quantity) || quantity < 1
+          || (order.preorderReserved !== true && !variantId)) {
+          throw new Error("This order has an invalid product, variant, or quantity and its inventory cannot be safely released.");
+        }
+        const key = order.preorderReserved === true
+          ? productId
+          : `${productId}\u0000${variantId}`;
+        quantities.set(key, (quantities.get(key) || 0) + quantity);
+      }
+      const productIds = [...new Set(items.map(item => String(item.productId)))];
+      const products = await Promise.all(productIds.map(productId => transaction.get(doc(db, "products", productId))));
+      const productData = new Map(products.filter(product => product.exists()).map(product => [product.id, product.data()]));
+      if (productData.size !== productIds.length) {
+        throw new Error("A product in this order no longer exists. Restore its inventory record before cancelling.");
+      }
+      const productUpdates = [];
+      for (const [productId, product] of productData) {
+        if (order.preorderReserved === true) {
+          const quantity = quantities.get(productId) || 0;
+          const reserved = Number(product.preorderReserved || 0);
+          if (!Number.isInteger(reserved) || reserved < quantity) {
+            throw new Error(`${product.name || "A product"} has an inconsistent pre-order reservation. Reconcile inventory before cancelling.`);
+          }
+          if (quantity) productUpdates.push([doc(db, "products", productId), {
+            preorderReserved: reserved - quantity,
+            updatedAt: serverTimestamp()
+          }]);
+        } else {
+          const variants = Array.isArray(product.variants) ? product.variants.map(variant => ({ ...variant })) : [];
+          for (const [key, quantity] of quantities) {
+            const [itemProductId, variantId] = key.split("\u0000");
+            if (itemProductId !== productId) continue;
+            const variant = variants.find(row => row.id === variantId);
+            if (!variant || !Number.isInteger(Number(variant.stock)) || Number(variant.stock) < 0) {
+              throw new Error(`${product.name || "A product"} no longer has the ordered variant. Restore it before cancelling.`);
+            }
+            variant.stock = Number(variant.stock) + quantity;
+          }
+          productUpdates.push([doc(db, "products", productId), { variants, updatedAt: serverTimestamp() }]);
+        }
+      }
+      for (const [productRef, update] of productUpdates) transaction.update(productRef, update);
+      updates.inventoryCommitted = false;
+      updates.preorderReserved = false;
+      updates.inventoryReleased = true;
+    }
+    transaction.update(orderRef, updates);
+  });
 }
 
 export async function confirmManualPayment(orderId, isAdmin) {
   requireAdmin(isAdmin);
-  const callable = httpsCallable(functions, "confirmManualPayment");
-  return (await callable({ orderId })).data;
+  const orderRef = doc(db, "orders", orderId);
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(orderRef);
+    if (!snapshot.exists()) throw new Error("Order was not found.");
+    const order = snapshot.data();
+    const storedStatus = String(order.status || "");
+    const status = ({
+      received: "Pending",
+      pending: "Pending",
+      confirmed: "Confirmed",
+      cancelled: "Cancelled"
+    })[storedStatus.toLowerCase()] || storedStatus;
+    if (status === "Cancelled") throw new Error("A cancelled order cannot be marked as paid.");
+    if (order.paymentStatus === "Paid") throw new Error("Payment has already been confirmed for this order.");
+    if (!["Awaiting payment", "Pending", "Confirmed"].includes(status)) {
+      throw new Error("Payment can only be confirmed while an order is awaiting payment.");
+    }
+    transaction.update(orderRef, {
+      paymentStatus: "Paid",
+      status: "Payment confirmed",
+      paymentConfirmedAt: serverTimestamp(),
+      paymentConfirmedBy: auth.currentUser.uid,
+      updatedAt: serverTimestamp()
+    });
+  });
+  return { success: true, paymentStatus: "Paid" };
 }
 
 export async function updatePreorderStatus(preorderId, status, isAdmin) {
   requireAdmin(isAdmin);
-  const callable = httpsCallable(functions, "setPreorderStatus");
-  await callable({ preorderId, status });
+  const ref = doc(db, "preorders", preorderId);
+  const allowed = new Set(["Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"]);
+  if (!allowed.has(status)) throw new Error("Choose a valid pre-order status.");
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error("Pre-order request was not found.");
+    const preorder = snapshot.data();
+    const storedStatus = String(preorder.status || "Pending");
+    const current = ({
+      received: "Pending",
+      pending: "Pending",
+      confirmed: "Confirmed",
+      processing: "Processing",
+      "ready for delivery": "Ready for Delivery",
+      delivered: "Delivered",
+      cancelled: "Cancelled"
+    })[storedStatus.toLowerCase()] || storedStatus;
+    const transitions = {
+      Pending: ["Confirmed", "Cancelled"],
+      Confirmed: ["Processing", "Cancelled"],
+      Processing: ["Ready for Delivery", "Cancelled"],
+      "Ready for Delivery": ["Delivered", "Cancelled"]
+    };
+    if (!transitions[current]?.includes(status)) throw new Error(`Cannot change a pre-order from ${current} to ${status}.`);
+    if (status === "Cancelled") {
+      const productId = String(preorder.productId || "");
+      const quantity = preorder.quantity;
+      if (!productId || productId.includes("/") || !Number.isInteger(quantity) || quantity < 1) {
+        throw new Error("This pre-order has invalid product or quantity details. Reconcile its reservation before cancelling.");
+      }
+      const productRef = doc(db, "products", productId);
+      const product = await transaction.get(productRef);
+      if (!product.exists()) {
+        throw new Error("The reserved product no longer exists. Restore its inventory record before cancelling.");
+      }
+      const reserved = Number(product.data().preorderReserved || 0);
+      if (!Number.isInteger(reserved) || reserved < quantity) {
+        throw new Error("The pre-order reservation count is inconsistent. Reconcile inventory before cancelling.");
+      }
+      transaction.update(productRef, {
+        preorderReserved: reserved - quantity,
+        updatedAt: serverTimestamp()
+      });
+    }
+    transaction.update(ref, { status, updatedAt: serverTimestamp() });
+  });
 }
 
 export async function saveOrderAmendment(orderId, changes, reason, isAdmin) {
   requireAdmin(isAdmin);
-  const callable = httpsCallable(functions, "amendOrder");
-  return (await callable({ orderId, changes, reason })).data;
-}
-
-export async function verifyWavePayment(orderId) {
-  if (!functions || !auth.currentUser) throw new Error("Sign in before checking Wave payment status.");
-  const callable = httpsCallable(functions, "verifyWavePayment");
-  return (await callable({ orderId })).data;
-}
-
-export async function verifyDeliveryOrder(orderNumber, code) {
-  if (!functions || !auth.currentUser) throw new Error("Sign in with an authorized delivery account before verifying an order.");
-  const callable = httpsCallable(functions, "verifyDeliveryOrder");
-  return (await callable({ orderNumber, code })).data;
+  const ref = doc(db, "orders", orderId);
+  const permitted = ["customerName", "customerEmail", "customerPhone", "deliveryAddress", "customerNote"];
+  const cleanChanges = Object.fromEntries(permitted
+    .filter(key => changes[key] !== undefined)
+    .map(key => [key, String(changes[key] || "").trim()]));
+  const cleanReason = String(reason || "").trim();
+  if (!cleanReason || cleanReason.length > 500 || !Object.keys(cleanChanges).length) {
+    throw new Error("Enter a reason and at least one valid customer detail.");
+  }
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error("Order was not found.");
+    const order = snapshot.data();
+    const previous = Array.isArray(order.amendmentHistory) ? order.amendmentHistory : [];
+    const entry = { changes: cleanChanges, reason: cleanReason, createdAt: new Date().toISOString(), createdBy: auth.currentUser.uid };
+    transaction.update(ref, {
+      ...cleanChanges,
+      activeAmendment: { changes: cleanChanges, reason: cleanReason },
+      amendmentHistory: [...previous, entry].slice(-30),
+      updatedAt: serverTimestamp()
+    });
+  });
+  return { success: true };
 }
 
 export async function submitOrder(order, preorder = false) {
-  if (!functions || !auth.currentUser) throw new Error("Sign in and connect Firebase before placing an order.");
-  const callable = httpsCallable(functions, preorder ? "createPreorder" : "createOrder");
-  const result = (await callable(order)).data;
-  if (!preorder && order.paymentMethod === "Wave") {
-    const checkout = httpsCallable(functions, "createWaveCheckoutSession");
-    return { ...result, ...(await checkout({ orderId: result.orderId })).data };
+  if (!firebaseReady || !auth.currentUser) throw new Error("Sign in and connect Firebase before submitting an order request.");
+  const user = auth.currentUser;
+  const requestId = String(order.requestId || "");
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(requestId)) throw new Error("The order request could not be identified. Please try again.");
+  if (!Array.isArray(order.items) || !order.items.length || order.items.length > 20) throw new Error("An order request must contain between 1 and 20 items.");
+  const requestRef = doc(db, "orderRequests", `${user.uid}_${requestId}`);
+  const productIds = [...new Set(order.items.map(item => String(item.productId || "")))];
+  if (productIds.some(id => !id)) throw new Error("A product in your bag could not be identified.");
+  let snapshots;
+  try {
+    snapshots = await Promise.all(productIds.map(productId => getDoc(doc(db, "products", productId))));
+  } catch (error) {
+    if (error.code === "permission-denied") {
+      throw new Error("A product in your bag is no longer available. Review your selections and try again.");
+    }
+    throw error;
   }
-  return result;
+  const products = new Map(snapshots.filter(snapshot => snapshot.exists()).map(snapshot => [snapshot.id, snapshot.data()]));
+  const items = order.items.map(item => {
+    const productId = String(item.productId || "");
+    const variantId = String(item.variantId || "");
+    const quantity = Number(item.quantity);
+    const product = products.get(productId);
+    const variant = product?.variants?.find(entry => entry.id === variantId);
+    if (!product || product.active !== true || !variant || !Number.isInteger(quantity) || quantity < 1) {
+      throw new Error("A product or selected size and colour is no longer available. Review your bag and try again.");
+    }
+    if (preorder) {
+      const remaining = Math.max(0, Number(product.preorderLimit || 0) - Number(product.preorderReserved || 0));
+      if (product.preorderEnabled !== true || remaining < quantity) throw new Error(`${product.name} is no longer accepting that pre-order quantity.`);
+    } else if (Number(variant.stock) < quantity) {
+      throw new Error(`${product.name} (${variant.size} / ${variant.color}) no longer has enough stock. Your request was not submitted.`);
+    }
+    return {
+      productId,
+      variantId,
+      productName: String(product.name || ""),
+      size: String(variant.size || ""),
+      color: String(variant.color || ""),
+      quantity,
+      quotedUnitPrice: Number(product.price)
+    };
+  });
+  const customer = order.customer || {};
+  const name = String(customer.name || "").trim();
+  const phone = String(customer.phone || "").trim();
+  if (!name || !phone) throw new Error("Add your name and contact phone number.");
+  const request = {
+    customerUid: user.uid,
+    customerEmail: user.email || "",
+    customer: {
+      name,
+      email: user.email || "",
+      phone,
+      address: String(customer.address || "").trim(),
+      note: String(customer.note || "").trim(),
+      deliveryRequired: customer.deliveryRequired === true,
+      deliveryZone: String(customer.deliveryZone || "").trim()
+    },
+    kind: preorder ? "preorder" : "order",
+    items,
+    status: "Request submitted",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  try {
+    await setDoc(requestRef, request);
+  } catch (error) {
+    if (error.code === "permission-denied") {
+      const existing = await getDoc(requestRef);
+      if (existing.exists() && existing.data().customerUid === user.uid) return { requestId: requestRef.id };
+    }
+    throw error;
+  }
+  return { requestId: requestRef.id };
+}
+
+export async function updateOrderRequestStatus(requestId, status, note, isAdmin) {
+  requireAdmin(isAdmin);
+  if (!["Under review", "Rejected"].includes(status)) throw new Error("Choose a valid request status.");
+  const ref = doc(db, "orderRequests", requestId);
+  const cleanNote = String(note || "").trim();
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error("Order request was not found.");
+    const request = snapshot.data();
+    if (!["Request submitted", "Under review"].includes(request.status)) {
+      throw new Error("This request has already been accepted or rejected and cannot be changed.");
+    }
+    if (status === "Rejected" && !cleanNote) throw new Error("Add a short reason before rejecting this request.");
+    transaction.update(ref, {
+      status,
+      statusNote: cleanNote,
+      reviewedBy: auth.currentUser.uid,
+      updatedAt: serverTimestamp()
+    });
+  });
+}
+
+export async function acceptOrderRequest(requestId, { priceAgreement = false, resolutionNote = "" } = {}, isAdmin) {
+  requireAdmin(isAdmin);
+  const requestRef = doc(db, "orderRequests", requestId);
+  const orderRef = doc(db, "orders", `spark_${requestId}`);
+  const cleanResolutionNote = String(resolutionNote || "").trim();
+  return runTransaction(db, async transaction => {
+    const requestSnapshot = await transaction.get(requestRef);
+    if (!requestSnapshot.exists()) throw new Error("Order request was not found.");
+    const request = requestSnapshot.data();
+    if (!["Request submitted", "Under review"].includes(request.status)) {
+      throw new Error("This request has already been accepted or rejected.");
+    }
+    if (!Array.isArray(request.items) || !request.items.length || request.items.length > 20
+      || request.items.some(item => !item || typeof item !== "object" || Array.isArray(item)
+        || typeof item.productId !== "string" || !item.productId.trim() || item.productId.length > 150
+        || typeof item.variantId !== "string" || !item.variantId.trim() || item.variantId.length > 150
+        || typeof item.productName !== "string" || item.productName.length > 180
+        || typeof item.size !== "string" || item.size.length > 40
+        || typeof item.color !== "string" || item.color.length > 60
+        || !Number.isInteger(item.quantity) || item.quantity < 1
+        || typeof item.quotedUnitPrice !== "number" || !Number.isFinite(item.quotedUnitPrice) || item.quotedUnitPrice < 0)) {
+      throw new Error("This request has invalid items and cannot be accepted.");
+    }
+    const productIds = [...new Set(request.items.map(item => String(item.productId || "")))];
+    if (productIds.some(id => !id)) throw new Error("A requested product could not be identified.");
+    const productRefs = productIds.map(productId => doc(db, "products", productId));
+    const productSnapshots = await Promise.all(productRefs.map(ref => transaction.get(ref)));
+    const productById = new Map(productSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => [snapshot.id, {
+      ref: snapshot.ref,
+      data: snapshot.data()
+    }]));
+    const paymentLinkRefs = productIds.map(productId => doc(db, "productPaymentLinks", productId));
+    const paymentLinkSnapshots = await Promise.all(paymentLinkRefs.map(ref => transaction.get(ref)));
+    const paymentLinks = new Map(paymentLinkSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => [snapshot.id, snapshot.data()]));
+    const settingsRef = doc(db, "settings", "store");
+    const settingsSnapshot = await transaction.get(settingsRef);
+    const settings = settingsSnapshot.exists() ? settingsSnapshot.data() : {};
+    const preorder = request.kind === "preorder";
+    const aggregates = new Map();
+    let subtotal = 0;
+    let priceChanged = false;
+    const lines = request.items.map(item => {
+      const productId = String(item.productId || "");
+      const variantId = String(item.variantId || "");
+      const quantity = Number(item.quantity);
+      const entry = productById.get(productId);
+      const product = entry?.data;
+      if (!product || product.active !== true) throw new Error(`${item.productName || "A requested product"} is unavailable. Resolve this with the customer before accepting.`);
+      if (product.wavePaymentUrl !== null) {
+        throw new Error(`${product.name} still has a public legacy Wave-link field. Migrate it from the admin Products tab before accepting requests.`);
+      }
+      if (!Number.isInteger(quantity) || quantity < 1) throw new Error("A requested quantity is invalid.");
+      const variant = Array.isArray(product.variants) ? product.variants.find(row => row.id === variantId) : null;
+      if (!variant) throw new Error(`${product.name} no longer offers the requested size and colour. Ask the customer to submit a new request with an available variant.`);
+      if (item.size !== String(variant.size || "") || item.color !== String(variant.color || "")) {
+        throw new Error(`${product.name} no longer matches the requested size and colour. Ask the customer to review the variant and submit a new request.`);
+      }
+      const price = Number(product.price);
+      if (!Number.isFinite(price) || price < 0) throw new Error(`${product.name} has an invalid current price.`);
+      const paymentLink = paymentLinks.get(productId);
+      if (paymentLink?.migrationStatus === "needs_review") {
+        throw new Error(`${product.name} has two preserved Wave links that need admin review before accepting this request.`);
+      }
+      if (Number(item.quotedUnitPrice) !== price) priceChanged = true;
+      const key = `${productId}\u0000${variantId}`;
+      aggregates.set(key, (aggregates.get(key) || 0) + quantity);
+      subtotal += price * quantity;
+      return {
+        productId,
+        productName: String(product.name || ""),
+        variantId,
+        selectedSize: String(variant.size || ""),
+        selectedColor: String(variant.color || ""),
+        quantity,
+        productPrice: price,
+        wavePaymentUrl: paymentLink ? secureLink(paymentLink.wavePaymentUrl, "Wave payment") : ""
+      };
+    });
+    if (!priceAgreement || cleanResolutionNote.length < 5) {
+      throw new Error("Contact the customer, confirm the current item prices and delivery fee, and record their agreement before accepting the request.");
+    }
+    for (const [key, quantity] of aggregates) {
+      const [productId, variantId] = key.split("\u0000");
+      const entry = productById.get(productId);
+      const product = entry.data;
+      if (preorder) {
+        const remaining = Number(product.preorderLimit || 0) - Number(product.preorderReserved || 0);
+        if (product.preorderEnabled !== true || remaining < quantity) {
+          throw new Error(`${product.name} cannot reserve the requested pre-order quantity. Resolve availability before accepting.`);
+        }
+      } else {
+        const variant = product.variants.find(row => row.id === variantId);
+        if (!Number.isInteger(Number(variant.stock)) || Number(variant.stock) < quantity) {
+          throw new Error(`${product.name} (${variant.size} / ${variant.color}) does not have enough current stock. Resolve availability before accepting.`);
+        }
+      }
+    }
+    const customer = request.customer || {};
+    let deliveryFee = 0;
+    if (customer.deliveryRequired === true) {
+      const delivery = settings.deliverySettings || {};
+      const zones = Array.isArray(delivery.zones) ? delivery.zones : [];
+      if (zones.length) {
+        const zone = zones.find(item => String(item.name || "").trim().toLowerCase() === String(customer.deliveryZone || "").trim().toLowerCase());
+        if (!zone || !Number.isFinite(Number(zone.fee)) || Number(zone.fee) < 0) {
+          throw new Error("The selected delivery area or fee is no longer valid. Resolve it before accepting.");
+        }
+        deliveryFee = Number(zone.fee);
+      } else if (delivery.deliveryFee !== null && delivery.deliveryFee !== undefined && Number.isFinite(Number(delivery.deliveryFee)) && Number(delivery.deliveryFee) >= 0) {
+        deliveryFee = Number(delivery.deliveryFee);
+      } else {
+        throw new Error("A delivery fee is not configured. Set one or contact the customer about pickup before accepting.");
+      }
+    }
+    const existingOrder = await transaction.get(orderRef);
+    if (existingOrder.exists()) throw new Error("An order already exists for this request. Refresh the dashboard before continuing.");
+    const now = serverTimestamp();
+    for (const [productId, entry] of productById) {
+      const product = entry.data;
+      if (preorder) {
+        const addQuantity = [...aggregates].filter(([key]) => key.startsWith(`${productId}\u0000`)).reduce((sum, [, quantity]) => sum + quantity, 0);
+        if (addQuantity) transaction.update(entry.ref, {
+          preorderReserved: Number(product.preorderReserved || 0) + addQuantity,
+          updatedAt: now
+        });
+      } else {
+        const variants = product.variants.map(variant => {
+          const quantity = aggregates.get(`${productId}\u0000${variant.id}`) || 0;
+          return quantity ? { ...variant, stock: Number(variant.stock) - quantity } : variant;
+        });
+        transaction.update(entry.ref, { variants, updatedAt: now });
+      }
+    }
+    const orderNumber = `220-${requestId.slice(-8).toUpperCase()}`;
+    transaction.set(orderRef, {
+      orderId: orderRef.id,
+      orderNumber,
+      sourceRequestId: requestId,
+      orderType: preorder ? "preorder" : "standard",
+      customerUid: request.customerUid,
+      customerName: String(customer.name || ""),
+      customerEmail: String(request.customerEmail || customer.email || ""),
+      customerPhone: String(customer.phone || ""),
+      customer,
+      products: lines,
+      subtotal: Math.round(subtotal * 100) / 100,
+      deliveryRequired: customer.deliveryRequired === true,
+      deliveryMethod: customer.deliveryRequired === true ? "Delivery" : "Pickup",
+      deliveryZone: String(customer.deliveryZone || ""),
+      deliveryAddress: String(customer.address || ""),
+      deliveryFee: Math.round(deliveryFee * 100) / 100,
+      total: Math.round((subtotal + deliveryFee) * 100) / 100,
+      currency: "GMD",
+      paymentMethod: lines.every(line => Boolean(line.wavePaymentUrl)) ? "Wave Link" : "Manual arrangement",
+      paymentStatus: "Pending",
+      status: "Awaiting payment",
+      inventoryCommitted: !preorder,
+      preorderReserved: preorder,
+      inventoryReleased: false,
+      priceResolutionNote: cleanResolutionNote,
+      paymentInstructions: lines.some(line => !line.wavePaymentUrl)
+        ? "Use the product-specific Wave links shown below when available. Contact the store for any item without a link."
+        : "Use the Wave link shown for each product. Links may require separate payments; confirm each amount in Wave.",
+      createdAt: now,
+      updatedAt: now
+    });
+    transaction.update(requestRef, {
+      status: "Accepted",
+      statusNote: priceChanged ? cleanResolutionNote : "",
+      acceptedOrderId: orderRef.id,
+      acceptedAt: now,
+      updatedAt: now
+    });
+    return { orderId: orderRef.id, orderNumber };
+  });
 }

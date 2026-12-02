@@ -1,6 +1,6 @@
 # Two Twenty Firestore setup
 
-This project uses the Firebase project configured in `firebase-config.ts` (`twenty-10fb9`). The browser initializes Firebase once in `js/firebase.ts` and uses the modular Firebase SDK for Authentication, Firestore, and callable Functions. Product images are files in this repository; the website does not upload to Firebase Storage.
+This project uses the Firebase project configured in `firebase-config.ts` (`twenty-10fb9`). The browser initializes Firebase once in `js/firebase.ts` and uses Firebase Authentication and the Firestore client SDK. The storefront does not call Cloud Functions; their source remains in the repository as legacy code and is not part of this Spark ordering workflow. Product images are files in this repository; the website does not upload to Firebase Storage.
 
 ## Collections and document fields
 
@@ -11,12 +11,21 @@ This project uses the Firebase project configured in `firebase-config.ts` (`twen
 - `variants`: array of `{ id, size, color, stock }`; `stock` is a non-negative integer for that exact size/colour
 - `sizes` and `colors`: derived unique arrays of the variant sizes and colours
 - `active`, `featured`, `newArrival`
-- Optional: `condition`, `wavePaymentUrl` (an exact HTTPS Wave Business product link, set by admins only)
+- `wavePaymentUrl`: `null` for every publicly readable product. This field is retained temporarily for legacy migration only; new Wave links never belong in product documents.
 - `createdAt`, `updatedAt`: Firestore server timestamps
 - Optional: `sku`, `details`, `preorderEnabled`, `preorderLimit`, `preorderReserved`, `expectedArrival`
 
-An active product marked `preorderEnabled` is request-only: customers cannot use normal checkout even if physical stock exists. Its pre-order limit is tracked separately from stock. Inactive products are hidden from public catalogue queries.
-Product documents are publicly readable when active, so a saved Wave link is also visible to storefront customers. Firestore rules deny customer writes to products; only admins can create or change the link.
+An active product marked `preorderEnabled` is request-only: customers cannot use normal checkout even if physical stock exists. Its pre-order limit is tracked separately from stock. Inactive products are hidden from public catalogue queries. The storefront queries active products whose `wavePaymentUrl` is null, matching the Firestore rule. Products with an unmigrated public link or missing/null-normalization field stay hidden from customers until an admin migrates them.
+
+### `productPaymentLinks/{productId}`
+
+- `productId`: matching product document ID
+- `wavePaymentUrl`: exact HTTPS Wave Business link used for future accepted orders; may be empty when an admin has intentionally disabled the link
+- Optional `preservedWavePaymentUrls`: up to 20 other links retained privately when the old public value and existing private value differed
+- `migrationStatus`: `active`, `needs_review`, `resolved`, or `inactive`
+- `updatedAt`: Firestore server timestamp
+
+Only administrators can read or write this collection. The admin product editor manages the active link. A legacy-link migration copies each original value here before replacing `products/{productId}.wavePaymentUrl` with `null`, in a transaction. If a public legacy value differs from an existing private value, both are retained in this admin-only document, the product is marked `needs_review`, and acceptance is blocked until an administrator explicitly selects the active link in the product editor. The other links remain preserved privately.
 
 ### `categories/{categoryId}`
 
@@ -26,27 +35,19 @@ Product documents are publicly readable when active, so a saved Wave link is als
 
 Category IDs are generated from the name for new categories. The admin dashboard can edit, activate/deactivate, reorder, and delete categories. Its idempotent women's-category action organizes existing matching categories rather than creating duplicate names, and supports all requested clothing, accessories, and footwear categories.
 
+### `orderRequests/{requestId}`
+
+Checkout creates a customer-owned request, not an accepted order. A verified Firebase Auth user can create a request and read only their own request history. The request is immutable to the customer after submission; only admins can update its review status. Fields include `customerUid`, Auth-derived `customerEmail`, customer contact/delivery details, `kind` (`order` or `preorder`), requested item snapshots, `status`, and timestamps. Request items and quoted prices are untrusted client input; they are never treated as accepted order values.
+
+The request states are `Request submitted`, `Under review`, `Accepted`, and `Rejected`. Submission does not reserve stock or require payment. Reusing the same request ID does not create a second document. Users can still submit separate requests; admins review each independently.
+
 ### `orders/{orderId}`
 
-Orders are written only by the authenticated `createOrder` callable function after it independently checks Firebase Authentication's current user record. Email/password customers must have `emailVerified` set by Firebase. Google users are eligible only when Firebase's trusted provider data includes `google.com` and Firebase confirms `emailVerified`; a client-side flag or profile field is never accepted. Fields include:
+Only an authenticated admin can create or update canonical orders in Firestore. Accepting a request uses a client-SDK transaction that rereads the request, current product records, exact variants, price, stock/pre-order capacity, and current delivery settings. It creates the order, updates request status, and adjusts product stock/pre-order reservations atomically. The deterministic order ID and request-state check make concurrent/repeated acceptance of one request fail rather than create a second order.
 
-- `orderId`, `orderNumber`, `customerUid`
-- `customerName`, `customerEmail`, `customerPhone`, `customerNote`
-- `deliveryRequired`, `deliveryMethod` (`Delivery` or `Pickup`), `deliveryZone` (when configured), `deliveryAddress` (required only for delivery)
-- `products`: array of product ID/name, variant ID, selected size/colour, quantity, server-read unit-price snapshot, line total, and image path
-- `subtotal`, `deliveryFee`, `total`, `currency`
-- `paymentMethod`, `paymentStatus`, `status`, `inventoryCommitted`
-- `wavePaymentUrl`: exact product-link snapshot for a manual Wave Link order, plus `paymentConfirmedBy` and `paymentConfirmedAt` after an admin explicitly confirms receipt
-- `deliveryVerificationCode`: random code generated by the server, visible only to the customer who owns the order; deleted after delivery verification
-- `waveCheckoutSessionId`, `waveLaunchUrl`, `waveCheckoutStatus`, and `waveTransactionId` for Wave orders
-- `originalPaidOrder`: snapshot of order values when Wave confirms payment; customer-detail amendments do not overwrite it
-- `activeAmendment` and `amendmentHistory`: approved customer-detail changes and audit summaries
-- `paymentReconciliationRequired`: set if Wave confirms payment after an order was cancelled; the admin must review/refund this in the Wave Business Portal
-- `createdAt`, `updatedAt`: Firestore server timestamps
+Accepted orders contain `customerUid`, customer/delivery details, current product and variant snapshots, admin-verified prices, subtotal, delivery fee, total, currency, `paymentStatus`, workflow `status`, `inventoryCommitted`/`preorderReserved`, exact product-specific Wave URLs, and timestamps. Standard orders begin `Awaiting payment`; their payment is still pending. After manually checking receipt in Wave Business, an admin records `Payment confirmed`, then advances the order to `Preparing`, `Ready`, and `Completed`. Cancelling an unpaid accepted order restores its stock or pre-order capacity once.
 
-The browser does not submit trusted prices or totals. The function reads current product prices and configured payment methods. Pickup orders have a zero delivery fee and do not require an address. Delivery orders use the configured fee for the selected area; if no areas are configured, they use the default delivery fee. If neither is configured, `total` and `deliveryFee` remain `null` until an administrator reviews and confirms the order. Confirmation rechecks the area fee and current stock; stock is decremented atomically. Cancellation after confirmation restores that stock in the same kind of transaction. Repeating the same submission ID returns the existing order instead of creating a duplicate. Pending Wave orders with an open checkout session cannot be cancelled until the session is verified as expired or failed.
-
-Allowed order statuses, in workflow order, are `Pending`, `Confirmed`, `Processing`, `Ready for Delivery`, `Delivered`, and `Cancelled`. The admin interface presents customer details and server-calculated snapshots for review before confirmation.
+Every submitted item field, including its quoted price, is customer-controlled. Acceptance ignores customer prices for order totals and uses current product documents. The admin must contact the customer to confirm the current item prices and delivery fee, then record that agreement in a required note before any request can be accepted. If a price changed since submission, the admin UI also highlights it. Each item must have a valid product/variant reference, positive integer quantity, matching current size/colour, and valid quote shape; unavailable products, variants, stock/capacity, or delivery details block acceptance. A changed variant or quantity requires a new customer request. Delivery status is admin-managed; no delivery verification code is generated or accepted by the browser.
 
 ### `users/{uid}`
 
@@ -73,72 +74,56 @@ Only the signed-in owner can read, save, or remove their saved products. Saved p
 - `role`: `admin`
 - `createdAt`: server timestamp
 
-Customers cannot create or edit these documents from the website. Admin status is checked against this document in the client and again in callable Functions and Firestore rules.
+Customers cannot create or edit these documents from the website. Legacy challenge records do not grant verification or administrator access.
 
 ### `settings/store`
 
 - `storeName`, `slogan`, `currency`, `country`, `whatsappNumber`
 - `deliverySettings`: `{ deliveryWhatsAppNumber, deliveryFee, zones: [{ name, fee }], instructions }`; configured area fees take priority over the default fee
-- `deliverySettings.deliveryAgentUid` and `deliveryAgentEnabled`: identify the verified Firebase Authentication account authorized to verify deliveries
-- `availablePaymentMethods`: array of methods actually offered by the store
+- Legacy `deliveryAgentUid`, `deliveryAgentEnabled`, `availablePaymentMethods`, and `waveCheckoutEnabled` values may remain in existing data; the Spark checkout does not use them
 - `socialLinks`: `{ whatsappUrl, tiktokUrl }` (optional HTTPS links)
-- `waveCheckoutEnabled`: admin-controlled storefront visibility switch. Enable only after Wave credentials, currency support, and webhook setup are verified.
 - `homepage`: announcement and up to three promotional banners, each with `enabled`, `eyebrow`, `title`, `body`, `link`, and `cta`
 - `updatedAt`: server timestamp
 
-The admin Delivery Settings tab lets administrators configure Gambian delivery areas, fees, instructions, the delivery contact's WhatsApp number, and the delivery agent account. The number must use international E.164 format (for example `+2201234567`). Only an authenticated, email-verified administrator with `admins/{uid}.role == "admin"` can change these settings through the callable function. Only `settings/store` is public-readable because checkout uses it; other settings documents are admin-only. Do not put credentials or private secrets in the public store document.
+The admin Delivery Settings tab lets admins configure Gambian delivery areas, fees, instructions, and the delivery contact's WhatsApp number. The number must use international E.164 format (for example `+2201234567`). Admin changes are direct Firestore SDK writes restricted by the rules. Only `settings/store` is public-readable because the catalogue/checkout uses it; do not put credentials or private secrets in the public store document. Delivery completion is manually updated by an admin; delivery-agent self-service verification is not available in the Spark workflow.
 
-Delivery verification requires all of the following to match: the caller is signed in and email-verified, `deliveryAgents/{callerUid}.active` is `true`, `settings/store.deliverySettings.deliveryAgentEnabled` is `true`, and `deliveryAgentUid` equals the caller's Auth UID. Saving a different agent through Delivery Settings deactivates the previous agent. The agent can call only the protected delivery verification function; it rate-limits attempts and marks an eligible delivery as Delivered after matching its server-generated code. Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered.
+Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered.
 
 ### Wave Checkout and verification
 
-The optional **Wave Link** method uses an HTTPS URL saved separately on each product by an administrator. Checkout offers it only for a single-product order with a configured product link; it does not select one link for a mixed-product cart. The exact URL is used without adding an amount, product ID or order reference. Product pages also offer the link directly when the product has stock, but that button does not create an order. A Wave link opening does not confirm payment; the order stays unpaid until an administrator uses the explicit manual payment confirmation action after checking Wave. This method does not require Wave API or webhook secrets. The product URL is part of the public product document and is therefore visible to customers; it is protected against customer edits, not secret from them.
+Product-specific **Wave Business links** are optional HTTPS URLs saved in `productPaymentLinks/{productId}`, not in publicly readable product data. They are not opened from the product page before acceptance. When an admin accepts a request, the exact selected link for each ordered product is copied into that customer's accepted order. A link is never reconstructed or augmented with amount, product ID, or order reference. Multi-product orders may show multiple links and require separate payments; the website does not assume a link covers the whole cart. Customers cannot read the private link collection; they can read a copied link only through their own accepted order. Opening Wave never confirms payment. Only an admin's explicit manual confirmation after checking Wave Business changes payment status. This workflow does not use Wave API or webhook secrets.
 
-The separate **Wave** API checkout does not trust a browser redirect or screenshot as proof of payment. The Functions server creates Wave Checkout sessions through the official [Checkout API](https://docs.wave.com/checkout), associates each session with one order using `client_reference`, and verifies payment by retrieving the session from Wave and matching its session ID, order reference, amount, currency, successful payment status, and transaction ID. An HTTPS `waveWebhook` endpoint validates the [documented webhook signature](https://docs.wave.com/webhook) HMAC and timestamp, retrieves the session directly from Wave before recording successful payment, and stores event IDs and Wave transaction IDs in server-only collections to prevent duplicate processing.
+The repository retains legacy Wave API checkout and webhook code under `functions/`, but the storefront does not invoke it and no Functions are required or deployed for this Spark architecture. Automatic Wave API checkout, verification, and webhooks are unavailable here; do not put API keys or webhook secrets in browser code.
 
 Server-only collections:
 
-- `waveWebhookEvents/{eventId}`: idempotency record for a processed webhook event.
-- `waveTransactions/{transactionId}`: prevents one Wave transaction from being credited to multiple orders.
-- `deliveryVerificationAttempts/{uid}`: server-side delivery verification rate-limit state.
-- `deliveryAgents/{uid}`: server-managed `{ active, createdAt, updatedAt }` authorization record. The agent can read only their own record; only Functions can change it.
-- `orders/{orderId}/amendments/{amendmentId}`: admin audit record with changed customer fields, previous values, actor UID, reason, and timestamp. Customers can read amendment history for their own orders but cannot write it.
-
-External Wave configuration is required before enabling Wave:
-
-1. Obtain a Wave Business account and Checkout API-enabled API key. Ask Wave to confirm that Checkout API accepts `GMD` for this merchant. The implementation formats GMD to two decimal places and XOF to zero; it does not convert currency or claim Wave supports GMD.
-2. Store the API key as a Firebase Functions secret: `firebase functions:secrets:set WAVE_API_KEY --project twenty-10fb9`.
-3. Configure the `waveWebhook` HTTPS URL in the Wave Business portal after deploying Functions. Subscribe to `checkout.session.completed` and `checkout.session.payment_failed`, enable signed webhooks, and store the signing secret Wave issues as `WAVE_WEBHOOK_SECRET` with `firebase functions:secrets:set WAVE_WEBHOOK_SECRET --project twenty-10fb9`.
-4. Deploy Functions and obtain the actual HTTPS URL for `waveWebhook` from deployment output or `firebase functions:list --project twenty-10fb9`. Register that URL with Wave. Do not invent a webhook URL or signing secret.
-5. Only after the API key, webhook secret, registered endpoint, and currency support have been verified, enable Wave in admin payment methods and turn on **Enable Wave Checkout API**.
-6. Monitor Wave's portal for refunds/reconciliation. If a valid payment arrives after an order was cancelled, the order is explicitly flagged for admin review; refunds must be handled through the Wave Business Portal. This code does not issue refunds.
-
-No live Wave API credentials are included in this repository. Local automated tests validate signatures, replay windows, amount/currency matching, order binding, and session status without simulating successful payments. Real checkout and webhook delivery cannot be verified until Wave provides credentials and confirms merchant currency support.
+- `waveWebhookEvents`, `waveTransactions`, and `deliveryVerificationAttempts` are legacy server-only collections; the browser is denied access.
+- `deliveryAgents/{uid}` records may remain from the previous workflow; new Spark orders do not rely on them.
+- `orders/{orderId}/amendments/{amendmentId}` is retained for legacy audit data.
 
 ### `preorders/{preorderId}` (optional storefront feature)
 
-Pre-order requests are separate from regular orders and physical stock. They include `customerUid`, customer contact details and delivery preference, product and variant snapshots, quantity, price/total, expected arrival, status, and server timestamps. Pre-orders are request-only and do not collect payment or reduce physical stock. The callable functions enforce configured product pre-order limits, return the existing request for a repeated submission ID, and release reserved pre-order quantity if cancelled.
+New pre-orders use `orderRequests/{requestId}` with `kind: "preorder"`. They do not decrement physical stock when submitted. Admin acceptance rechecks the product's preorder setting and capacity, then reserves the quantity atomically; cancelling the accepted order releases that reservation. Existing `preorders/{preorderId}` records remain readable and manageable by admins and are not migrated or deleted.
 
 ## Security rules and access model
 
 The deployable rules are in [`firestore.rules`](./firestore.rules). They explicitly deny browser access to `emailVerificationChallenges`; profile rules also prevent customers from setting `emailVerified` or `emailVerifiedAt`. Publish these rules with:
 
 ```powershell
-firebase deploy --only firestore:rules
+firebase deploy --only firestore:rules --project twenty-10fb9
 ```
 
-Public visitors can query only active products and active categories; settings are publicly readable. Admins may read and write products/categories/settings. Users can read their own profile and edit only their profile fields; saved product references are owner-only. Customers can query only orders and pre-orders whose `customerUid` equals their Authentication UID. Admins can read all orders. Direct browser writes to orders, pre-orders, and administrator documents are denied; Cloud Functions use the Admin SDK after validating the caller and requested data. Webhook event records, Wave transaction records, delivery verification attempt state, and delivery-agent authorization cannot be accessed or changed directly by browser clients.
+Public visitors can query only active products whose `wavePaymentUrl` field is explicitly null, and active categories; `settings/store` is public-readable. The active-product query includes the null-field condition so Firestore can prove that each returned product is safe to expose. Admins alone can access `productPaymentLinks` and read/write products/categories/settings. Users can read their own profile and edit only their profile fields; saved product references are owner-only. Verified customers can create immutable order requests and query only requests belonging to their Auth UID. Requests are treated as untrusted until admin review. Customers can read only their own accepted orders and cannot create or modify canonical orders, prices, payment status, product stock, or admin records. Admins alone can accept requests, update stock, confirm payment, and change order statuses. Firebase Auth's trusted `email_verified` claim gates request creation; an unverified email/password account cannot bypass it by editing Firestore. The Wave API/webhook, delivery verification, and other legacy server-only collections remain inaccessible to browser clients.
 
 ## Firebase Console and deployment checklist
 
 1. Select the existing project `twenty-10fb9` in Firebase Console.
 2. Enable **Authentication → Sign-in method → Email/Password**.
 3. Create a **Cloud Firestore** database in the intended production region.
-4. Install/use Firebase CLI, sign in, and select this project:
+4. Configure Firebase CLI when you are ready to deploy the reviewed rules:
 
    ```powershell
    firebase login
-   firebase use twenty-10fb9
    ```
 
 5. Configure Firebase email verification:
@@ -149,23 +134,25 @@ Public visitors can query only active products and active categories; settings a
    - Firebase sends and manages the built-in verification email/link. No Resend account, sending domain, API key, Cloud Functions secret, or custom email handler is required. Firebase lets you customize the sender and subject; the verification message body is Firebase-managed, so do not claim a custom HTML template or custom email text. Password-reset emails continue to use their separate Firebase template.
 
    The Firebase Authentication emulator does not send real email. It prints a verification action URL for testing. A successful emulator test does not confirm production email delivery; verify the Firebase template and authorized domain in Console before launch.
-6. Configure Wave secrets only after receiving real credentials from Wave, as described above. Never put secrets in Firestore or browser code.
-7. Cloud Functions use Node.js 22, declared in both `firebase.json` and `functions/package.json`. Deploy Firestore rules independently:
+6. Do not enable Blaze, deploy Cloud Functions, configure Wave API secrets, or register webhooks for this Spark workflow. Product-specific Wave Business links are configured in each product by an admin and are manually reconciled.
+7. Review the complete local rules with the Spark-order emulator test before publishing:
+
+   ```powershell
+   firebase emulators:exec --project demo-twotwenty --only auth,firestore "node functions/test/spark-order-emulator.mjs"
+   ```
+
+   When you explicitly approve deployment, publish only the Firestore rules:
 
    ```powershell
    firebase deploy --only firestore:rules --project twenty-10fb9
    ```
 
-   Deploy the non-Wave functions selectively:
-
-   ```powershell
-   firebase deploy --only functions:createOrder,functions:createPreorder,functions:setOrderStatus,functions:setPreorderStatus,functions:saveDeliverySettings,functions:amendOrder,functions:verifyDeliveryOrder,functions:confirmManualPayment --project twenty-10fb9
-   ```
-
-   The removed OTP callables may still exist in Firebase until explicitly deleted or removed by a later Functions deployment. A selective deploy of only the listed functions does not necessarily remove omitted deployed functions. Remove `requestEmailVerificationCode`, `getEmailVerificationStatus`, and `verifyEmailCode` from the project when you are ready to clean up old deployed endpoints. Do not use a blanket `--only functions` deployment while Wave is postponed; it includes the Wave functions, which require Wave credentials and webhook configuration. Deploy those three Wave functions separately after the Wave account is ready. Cloud Functions deployment may require a billing-enabled Firebase plan. The browser calls Functions in `us-central1`, as configured in `js/firebase.ts`.
+   The command above is provided for manual use only; no rules are deployed by this task. Existing deployed Cloud Functions, if any, are not changed or removed. The current storefront does not invoke them.
 8. Configure Authentication authorized domains and the verification email template as described above.
-9. Create the first admin as described below, then sign in and configure confirmed store settings before accepting orders. The Categories tab includes an idempotent action to add the requested women's apparel, accessories, and footwear categories; use Delivery Settings to enter the current delivery contact number, verified delivery agent, and confirmed local delivery fees.
-10. Run `npm run build` and deploy the contents of `dist/` to the chosen static host. For GitHub Pages, ensure the repository image files are committed at the paths entered in the dashboard.
+9. Create the first admin as described below.
+10. When ready to switch to private Wave-link storage, first publish the updated site through the existing GitHub Pages workflow, then deploy the reviewed Firestore rules immediately. The updated storefront filters out unnormalized products, and the rules deny customer reads of any product whose Wave field is not null. During this brief transition, old rules still expose existing legacy URLs; minimize that interval. Once both are active, sign into the admin dashboard and use **Products → Secure legacy links**. The migration is resumable and admin-only; it does not overwrite differing links, and products with conflicts remain unavailable for acceptance until reviewed. Products not yet normalized are hidden from customers until migration finishes.
+11. Sign in and configure confirmed store settings, product links, and delivery fees. Admin acceptance requires current stock, price and variant to match, plus a recorded customer agreement to current item prices and delivery fees.
+12. Run `npm run build` and deploy the site through the existing GitHub Pages workflow. Firebase Hosting and Cloud Functions are not required.
 
 Do not deploy Storage rules or enable Firebase Storage for this site; it is not part of the image workflow.
 
@@ -173,7 +160,7 @@ Do not deploy Storage rules or enable Firebase Storage for this site; it is not 
 
 1. Create or locate the designated administrator account under **Firebase Console → Authentication → Users** (or register that account through the storefront).
 2. Copy that account's Authentication UID. Admin authorization is attached to the UID, not the email address, so verify the UID belongs to the intended administrator.
-3. Using a trusted environment authenticated to this Firebase project with Firebase Admin SDK permissions, create `admins/{UID}` using the Admin SDK server timestamp. For example, from the `functions` directory after dependencies are installed and Google Application Default Credentials are configured:
+3. Using Firebase Console or a trusted environment authenticated to this Firebase project, create `admins/{UID}` with `role: "admin"`. Never put service-account credentials in the website or repository.
 
    ```js
    const { initializeApp } = require("firebase-admin/app");
@@ -193,8 +180,8 @@ Do not deploy Storage rules or enable Firebase Storage for this site; it is not 
    });
    ```
 
-   Run `npm install` in `functions/` first if you need the Admin SDK locally. Use a trusted environment authenticated to this project (for example, Google Cloud Shell or Application Default Credentials). Never put service-account keys in the website or repository. Alternatively, create the document in the Firebase Console with `role` string `admin` and a `createdAt` timestamp.
-4. Sign in again in the website. The Admin tab is shown only when the UID's admin document is verified. Removing that document revokes dashboard and callable-function access.
+   This is manual administrator provisioning only; the browser is denied writes to `admins`. A timestamp field is optional for authorization.
+4. Sign in again in the website. The Admin tab is shown only when the UID's admin document has `role: "admin"`. Removing that document revokes dashboard access.
 
 ## Add product images
 
@@ -207,8 +194,8 @@ Supported image extensions are AVIF, GIF, JPEG, PNG, and WebP. Do not enter exte
 
 ## Order and payment limitations
 
-Checkout requires Firebase Authentication, a delivery/pickup choice, and an available payment method for regular orders. Delivery addresses are requested only when delivery is selected; pickup orders have no delivery fee. Wave API payment is recorded as paid only after server-side session retrieval and validation or a signed webhook followed by the same validation. Product-specific Wave Link orders remain unpaid until an administrator manually confirms receipt. Other payment methods retain their existing manual confirmation workflow. Pre-orders are request-only; they do not have a normal buy-now option. Admin amendments can change customer contact/address/note details only; product lines, totals, payment status, and fulfilment status cannot be amended through that workflow.
+This intentionally trades instant checkout automation for a secure free workflow. Customer submissions are requests; inventory is not reserved until an admin accepts. Price/stock checks and inventory updates are atomic within the acceptance transaction. Multi-product orders may need separate Wave payments. Product links do not automatically populate order amounts/details; an administrator must check the Wave Business account and manually confirm payment. There is no automatic Wave API verification, webhook, email notification, delivery-agent verification, or server-side anti-spam/idempotency service. Customer status updates appear in their account; use the configured support channel for direct follow-up. Existing order and preorder documents are retained.
 
 ## Verification scope
 
-Run `npm run build` for the production build, `npm run test:wave` for local Wave signature/session validation tests, and `npm run test:firebase` for local emulator checks. Emulator coverage exercises Firebase's built-in email-verification action link, server-side verified and unverified order gating, Google provider policy, rules denying access to legacy challenge records, and product, order, stock, amendment, delivery, and pre-order workflows. These emulator tests use a demo project ID and do not touch production. The emulator does not deliver email or call Wave; production Google sign-in and email delivery must be confirmed after manual Firebase Console configuration. Wave credentials, provider webhooks, and GMD merchant support still require manual provider setup.
+Run `npm run build` and `firebase emulators:exec --project demo-twotwenty --only auth,firestore "node functions/test/spark-order-emulator.mjs"` for the Spark-only ordering and rules checks. The emulator test uses a demo project ID and does not touch production. It checks verified/unverified requests, customer/admin access, request idempotency, multi-product prices and Wave links, concurrent acceptance, manual payment confirmation, inventory cancellation, and pre-order reservation. It validates the existing Google verification helper with verified/unverified provider examples; it does not perform a real Google OAuth popup. The emulator does not deliver Firebase emails or call Wave. Check production Google sign-in/email delivery and actual Wave payment handling manually; no such production tests are performed here.
