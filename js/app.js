@@ -3,7 +3,7 @@ import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, logoutCust
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, confirmManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, migrateLegacyWavePaymentLinks, getWavePaymentSnapshot, buildWavePaymentBackup, verifyWavePaymentBackup } from "./admin.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, confirmManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, migrateLegacyWavePaymentLinks } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -11,7 +11,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], productPaymentLinks: [], wavePaymentBackupFingerprint: "", wavePaymentBackupAt: "", wavePaymentBackupSnapshot: null, waveLinkMigrationReport: null, categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], productPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
 const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -65,7 +65,7 @@ const productById = id => (state.auth.isAdmin ? state.adminProducts.find(item =>
   || state.adminProducts.find(item => item.id === id);
 const mergeAdminPaymentLinks = products => products.map(product => {
   const paymentLink = state.productPaymentLinks.find(item => item.id === product.id);
-  const legacyWavePaymentUrl = typeof product.wavePaymentUrl === "string" ? product.wavePaymentUrl : "";
+  const legacyWavePaymentUrl = typeof product.wavePaymentUrl === "string" ? product.wavePaymentUrl.trim() : "";
   return {
     ...product,
     legacyWavePaymentUrl,
@@ -848,15 +848,11 @@ function renderAdminTab() {
     const legacyLinkCount = products.filter(product => Boolean(product.legacyWavePaymentUrl)).length;
     const unmigratedCount = products.filter(product => product.needsWaveLinkMigration).length;
     const waveConflictCount = state.productPaymentLinks.filter(link => link.migrationStatus === "needs_review").length;
-    const migrationReport = state.waveLinkMigrationReport;
     root.innerHTML = `<div class="admin-toolbar"><h2>Product catalogue</h2><button class="button button-small" data-action="new-product">Add product</button></div>
       <div class="admin-config-notice">${unmigratedCount
         ? `${legacyLinkCount} legacy payment link${legacyLinkCount === 1 ? "" : "s"} and ${unmigratedCount} product record${unmigratedCount === 1 ? "" : "s"} need privacy migration. Existing URLs will be copied exactly to the admin-only collection before their public fields are replaced with null.`
         : "Product payment links are stored separately and readable only by administrators. Customers receive a link only in their own accepted order."}
-        <p>Download and save a complete JSON backup of public and private product payment links before running migration. The backup includes orphan private records.</p>
-        <div class="form-actions"><button class="button button-outline button-small" data-action="download-wave-backup">Download Wave-link backup</button><button class="button button-small" data-action="migrate-wave-links" ${state.wavePaymentBackupFingerprint && unmigratedCount ? "" : "disabled"}>Run verified migration</button></div>
-        ${state.wavePaymentBackupFingerprint ? `<p role="status">Backup downloaded at ${escapeHtml(state.wavePaymentBackupAt)}. Any link changes will invalidate this backup; download a fresh copy before retrying.</p>` : ""}
-        ${migrationReport ? `<div class="migration-report" role="status"><strong>Latest migration report</strong><p>Migrated: ${migrationReport.migrated} · Skipped: ${migrationReport.skipped} · Normalized: ${migrationReport.normalized} · Conflicting: ${migrationReport.conflicting.length} · Failed: ${migrationReport.failed.length}</p>${migrationReport.conflicting.length ? `<p>Conflicting links retained privately and marked for review: ${migrationReport.conflicting.map(item => escapeHtml(item.productName)).join(", ")}</p>` : ""}${migrationReport.failed.length ? `<ul>${migrationReport.failed.map(item => `<li>${escapeHtml(item.productName)}: ${escapeHtml(item.error)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+        ${unmigratedCount ? `<div class="form-actions"><button class="button button-small" data-action="migrate-wave-links">Secure legacy links (${unmigratedCount} products)</button></div>` : ""}
         ${waveConflictCount ? `<p role="alert">${waveConflictCount} product${waveConflictCount === 1 ? " has" : "s have"} two different links. Both are now private; review each product and confirm which one to use before accepting new requests.</p>` : ""}
       </div>
       ${products.length ? adminTableProducts(products) : `<div class="empty-state"><h3>No products yet.</h3><p>Create your first real product listing here.</p><button class="button" data-action="new-product">Add product</button></div>`}`;
@@ -1247,67 +1243,16 @@ document.addEventListener("click", async event => {
     window.location.reload();
   } else if (action === "retry-admin") {
     window.location.reload();
-  } else if (action === "download-wave-backup") {
-    try {
-      const snapshot = await getWavePaymentSnapshot(state.auth.isAdmin);
-      const backup = buildWavePaymentBackup(snapshot);
-      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
-      const downloadUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.download = `two-twenty-wave-links-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-      state.wavePaymentBackupSnapshot = snapshot;
-      state.wavePaymentBackupFingerprint = snapshot.fingerprint;
-      state.wavePaymentBackupAt = new Date().toLocaleString();
-      renderAdminTab();
-      notify("Wave-link backup downloaded. Save it somewhere safe before confirming migration.", "success", 8000);
-    } catch (error) {
-      console.error("Could not create the Wave-link backup.", error);
-      notify(`Backup failed; migration remains disabled. ${errorMessageForUser(error)}`, "error", 8000);
-    }
   } else if (action === "migrate-wave-links") {
-    if (!state.wavePaymentBackupFingerprint || !state.wavePaymentBackupSnapshot) {
-      notify("Download a fresh Wave-link backup before migration.", "error");
-      return;
-    }
-    if (!window.confirm("Have you saved the downloaded Wave-link backup somewhere safe? Migration changes public product documents and should only continue after the backup is secured.")) {
+    const legacyProducts = state.adminProducts.filter(product => product.needsWaveLinkMigration);
+    if (!legacyProducts.length) {
+      notify("No product records need Wave-link privacy migration.", "success");
       return;
     }
     await withLoading(actionElement, "Migrating links…", async () => {
       try {
-        const latestSnapshot = await getWavePaymentSnapshot(state.auth.isAdmin);
-        if (latestSnapshot.fingerprint !== state.wavePaymentBackupFingerprint) {
-          state.wavePaymentBackupFingerprint = "";
-          state.wavePaymentBackupAt = "";
-          state.wavePaymentBackupSnapshot = null;
-          renderAdminTab();
-          notify("Product or payment-link data changed after the backup. Download a new backup before retrying.", "error", 8000);
-          return;
-        }
-        const backup = buildWavePaymentBackup(state.wavePaymentBackupSnapshot);
-        const result = await migrateLegacyWavePaymentLinks(latestSnapshot, state.auth.isAdmin);
-        try {
-          const verificationSnapshot = await getWavePaymentSnapshot(state.auth.isAdmin);
-          const verificationIssues = verifyWavePaymentBackup(backup, verificationSnapshot);
-          result.failed.push(...verificationIssues.map(item => ({
-            productId: item.productId,
-            productName: item.productId,
-            error: `Post-migration verification: ${item.error}`
-          })));
-        } catch (error) {
-          result.failed.push({ productId: "", productName: "Final verification", error: errorMessageForUser(error) });
-        }
-        state.waveLinkMigrationReport = result;
-        state.wavePaymentBackupFingerprint = "";
-        state.wavePaymentBackupAt = "";
-        state.wavePaymentBackupSnapshot = null;
-        renderAdminTab();
-        const message = `Migrated ${result.migrated}; skipped ${result.skipped}; normalized ${result.normalized}; conflicting ${result.conflicting.length}; failed ${result.failed.length}.`;
-        notify(message, result.failed.length || result.conflicting.length ? "error" : "success", 10000);
+        const result = await migrateLegacyWavePaymentLinks(legacyProducts, state.auth.isAdmin);
+        notify(`Moved ${result.migrated} Wave link${result.migrated === 1 ? "" : "s"} to the admin-only collection.${result.conflicts ? ` ${result.conflicts} product${result.conflicts === 1 ? " needs" : "s need"} review; both links were preserved privately.` : ""}`, result.conflicts ? "error" : "success", 8000);
       } catch (error) {
         console.error("Legacy Wave-link migration stopped. Successfully migrated products remain safe; resolve the reported issue and retry.", error);
         notify(`Migration stopped. Successfully migrated products remain safe; resolve the issue and retry. ${errorMessageForUser(error)}`, "error", 8000);
@@ -1909,11 +1854,6 @@ const startAdminListeners = () => {
   }
   const receive = (name, callback) => values => {
     callback(values);
-    if ((name === "products" || name === "productPaymentLinks") && state.wavePaymentBackupSnapshot) {
-      state.wavePaymentBackupFingerprint = "";
-      state.wavePaymentBackupAt = "";
-      state.wavePaymentBackupSnapshot = null;
-    }
     state.adminLoads[name] = true;
     delete state.adminErrors[name];
     if (state.route.split("?")[0] === "admin") renderAdminTab();

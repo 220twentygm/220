@@ -1,4 +1,4 @@
-import { collection, deleteDoc, doc, getDoc, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
 function requireAdmin(isAdmin) {
@@ -17,141 +17,17 @@ const secureLink = (value, label) => {
 };
 
 const wavePaymentLink = value => {
-  const rawLink = typeof value === "string" ? value : String(value ?? "");
-  const link = rawLink.trim();
+  const link = String(value || "").trim();
   if (!link) return "";
-  if (rawLink.length > 2048) throw new Error("Wave Payment Link must be 2048 characters or fewer.");
+  if (link.length > 2048) throw new Error("Wave Payment Link must be 2048 characters or fewer.");
   let url;
   try { url = new URL(link); }
   catch { throw new Error("Wave Payment Link must be a complete HTTPS URL."); }
   if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
     throw new Error("Wave Payment Link must be a complete HTTPS URL without credentials.");
   }
-  return rawLink;
+  return link;
 };
-
-const publicWaveLinkState = product => ({
-  present: Object.prototype.hasOwnProperty.call(product, "wavePaymentUrl"),
-  value: Object.prototype.hasOwnProperty.call(product, "wavePaymentUrl") ? product.wavePaymentUrl : null
-});
-
-const privateWaveLinkState = link => link ? ({
-  exists: true,
-  productIdPresent: Object.prototype.hasOwnProperty.call(link, "productId"),
-  productId: Object.prototype.hasOwnProperty.call(link, "productId") ? link.productId : null,
-  wavePaymentUrlPresent: Object.prototype.hasOwnProperty.call(link, "wavePaymentUrl"),
-  wavePaymentUrl: Object.prototype.hasOwnProperty.call(link, "wavePaymentUrl") ? link.wavePaymentUrl : null,
-  preservedWavePaymentUrlsPresent: Object.prototype.hasOwnProperty.call(link, "preservedWavePaymentUrls"),
-  preservedWavePaymentUrls: Object.prototype.hasOwnProperty.call(link, "preservedWavePaymentUrls") ? link.preservedWavePaymentUrls : null,
-  migrationStatusPresent: Object.prototype.hasOwnProperty.call(link, "migrationStatus"),
-  migrationStatus: Object.prototype.hasOwnProperty.call(link, "migrationStatus") ? link.migrationStatus : null
-}) : ({ exists: false });
-
-export function wavePaymentSnapshotFingerprint(products, paymentLinks) {
-  const privateLinksById = new Map(paymentLinks.map(link => [link.id, link]));
-  return JSON.stringify({
-    products: products.map(product => ({
-      id: product.id,
-      publicLink: publicWaveLinkState(product),
-      privateLink: privateWaveLinkState(privateLinksById.get(product.id))
-    })).sort((a, b) => a.id.localeCompare(b.id)),
-    orphanLinks: paymentLinks
-      .filter(link => !products.some(product => product.id === link.id))
-      .map(link => ({ id: link.id, state: privateWaveLinkState(link) }))
-      .sort((a, b) => a.id.localeCompare(b.id))
-  });
-}
-
-export async function getWavePaymentSnapshot(isAdmin) {
-  requireAdmin(isAdmin);
-  const [productsSnapshot, paymentLinksSnapshot] = await Promise.all([
-    getDocsFromServer(collection(db, "products")),
-    getDocsFromServer(collection(db, "productPaymentLinks"))
-  ]);
-  const products = productsSnapshot.docs
-    .map(item => ({ id: item.id, ...item.data() }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const paymentLinks = paymentLinksSnapshot.docs
-    .map(item => ({ id: item.id, ...item.data() }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  return {
-    products,
-    paymentLinks,
-    fingerprint: wavePaymentSnapshotFingerprint(products, paymentLinks)
-  };
-}
-
-export function buildWavePaymentBackup({ products, paymentLinks }) {
-  const privateLinksById = new Map(paymentLinks.map(link => [link.id, link]));
-  const productIds = new Set(products.map(product => product.id));
-  const serializeLink = link => link ? {
-    documentId: link.id,
-    productId: Object.prototype.hasOwnProperty.call(link, "productId") ? link.productId : null,
-    wavePaymentUrlPresent: Object.prototype.hasOwnProperty.call(link, "wavePaymentUrl"),
-    wavePaymentUrl: Object.prototype.hasOwnProperty.call(link, "wavePaymentUrl") ? link.wavePaymentUrl : null,
-    preservedWavePaymentUrlsPresent: Object.prototype.hasOwnProperty.call(link, "preservedWavePaymentUrls"),
-    preservedWavePaymentUrls: Object.prototype.hasOwnProperty.call(link, "preservedWavePaymentUrls") ? link.preservedWavePaymentUrls : null,
-    migrationStatus: Object.prototype.hasOwnProperty.call(link, "migrationStatus") ? link.migrationStatus : null
-  } : null;
-  return {
-    formatVersion: 1,
-    exportedAt: new Date().toISOString(),
-    products: products.map(product => ({
-      productId: product.id,
-      productName: product.name ?? "",
-      publicWavePaymentUrlPresent: Object.prototype.hasOwnProperty.call(product, "wavePaymentUrl"),
-      publicWavePaymentUrl: Object.prototype.hasOwnProperty.call(product, "wavePaymentUrl") ? product.wavePaymentUrl : null,
-      privatePaymentLink: serializeLink(privateLinksById.get(product.id))
-    })),
-    orphanPrivatePaymentLinks: paymentLinks
-      .filter(link => !productIds.has(link.id))
-      .map(serializeLink)
-  };
-}
-
-export function verifyWavePaymentBackup(backup, snapshot) {
-  const productsById = new Map(snapshot.products.map(product => [product.id, product]));
-  const linksById = new Map(snapshot.paymentLinks.map(link => [link.id, link]));
-  const issues = [];
-  const verifyLinks = (record, link, label) => {
-    if (!record) return;
-    const requiredUrls = [
-      record.publicWavePaymentUrl,
-      record.privatePaymentLink?.wavePaymentUrlPresent ? record.privatePaymentLink.wavePaymentUrl : null,
-      ...(Array.isArray(record.privatePaymentLink?.preservedWavePaymentUrls) ? record.privatePaymentLink.preservedWavePaymentUrls : [])
-    ].filter(url => typeof url === "string" && url.trim());
-    if ((record.privatePaymentLink || requiredUrls.length) && !link) {
-      issues.push({ productId: record.productId || record.documentId, error: `${label} private link record is missing.` });
-      return;
-    }
-    const retainedUrls = [
-      link?.wavePaymentUrl,
-      ...(Array.isArray(link?.preservedWavePaymentUrls) ? link.preservedWavePaymentUrls : [])
-    ];
-    for (const url of new Set(requiredUrls)) {
-      if (!retainedUrls.includes(url)) issues.push({ productId: record.productId || record.documentId, error: `${label} link value was not found in the private record.` });
-    }
-  };
-  for (const record of backup.products) {
-    const product = productsById.get(record.productId);
-    if (!product) {
-      issues.push({ productId: record.productId, error: "Product no longer exists." });
-      continue;
-    }
-    if (product.wavePaymentUrl !== null) {
-      issues.push({ productId: record.productId, error: "Public Wave-link field is not null." });
-    }
-    const privateLink = linksById.get(record.productId);
-    if (privateLink && privateLink.productId !== record.productId) {
-      issues.push({ productId: record.productId, error: "Private link record has a mismatched product ID." });
-    }
-    verifyLinks(record, privateLink, "Product");
-  }
-  for (const record of backup.orphanPrivatePaymentLinks) {
-    verifyLinks({ documentId: record.documentId, privatePaymentLink: record }, linksById.get(record.documentId), "Orphan");
-  }
-  return issues;
-}
 
 export async function saveProduct(product, isAdmin) {
   requireAdmin(isAdmin);
@@ -348,152 +224,78 @@ export function watchAdminCollection(name, callback, onError) {
   return onSnapshot(collection(db, name), snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
-export async function migrateLegacyWavePaymentLinks(snapshot, isAdmin) {
+export async function migrateLegacyWavePaymentLinks(products, isAdmin) {
   requireAdmin(isAdmin);
-  const paymentLinksById = new Map(snapshot.paymentLinks.map(link => [link.id, link]));
-  const report = { migrated: 0, skipped: 0, normalized: 0, failed: [], conflicting: [] };
-  for (const product of snapshot.products) {
+  let migrated = 0;
+  let normalized = 0;
+  let conflicts = 0;
+  for (const product of products) {
     const productId = String(product.id || "");
-    const productName = String(product.name || productId);
-    if (!productId || productId.includes("/")) {
-      report.failed.push({ productId, productName, error: "Invalid product ID." });
-      continue;
-    }
-    const expectedProductLink = publicWaveLinkState(product);
-    const expectedPrivateLink = privateWaveLinkState(paymentLinksById.get(productId));
-    let legacyUrl = "";
-    let preparation = "";
-    try {
-      preparation = await runTransaction(db, async transaction => {
-        const productRef = doc(db, "products", productId);
-        const linkRef = doc(db, "productPaymentLinks", productId);
-        const [productSnapshot, linkSnapshot] = await Promise.all([
-          transaction.get(productRef),
-          transaction.get(linkRef)
-        ]);
-        if (!productSnapshot.exists()) return "missing";
-        const productData = productSnapshot.data();
-        if (JSON.stringify(publicWaveLinkState(productData)) !== JSON.stringify(expectedProductLink)) return "changed";
-        const existingLinkData = linkSnapshot.exists() ? linkSnapshot.data() : null;
-        if (JSON.stringify(privateWaveLinkState(existingLinkData)) !== JSON.stringify(expectedPrivateLink)) return "changed";
-        const currentValue = expectedProductLink.value;
-        if (currentValue !== null && currentValue !== undefined && typeof currentValue !== "string") {
-          throw new Error("The legacy Wave URL is not text.");
+    if (!productId || productId.includes("/")) throw new Error("A product has an invalid ID; migration stopped without changing that product.");
+    const result = await runTransaction(db, async transaction => {
+      const productRef = doc(db, "products", productId);
+      const linkRef = doc(db, "productPaymentLinks", productId);
+      const [productSnapshot, linkSnapshot] = await Promise.all([
+        transaction.get(productRef),
+        transaction.get(linkRef)
+      ]);
+      if (!productSnapshot.exists()) return "missing";
+      const productData = productSnapshot.data();
+      const currentValue = productData.wavePaymentUrl;
+      if (currentValue !== null && currentValue !== undefined && typeof currentValue !== "string") {
+        throw new Error(`The legacy Wave link for ${productData.name || productId} is not text. It was left unchanged for manual review.`);
+      }
+      const legacyUrl = wavePaymentLink(currentValue);
+      const needsNormalization = currentValue !== null;
+      if (linkSnapshot.exists()) {
+        const linkData = linkSnapshot.data();
+        if (linkData.productId !== productId) {
+          throw new Error(`The private Wave link record for ${productData.name || productId} has a mismatched product ID. It was left unchanged for manual review.`);
         }
-        legacyUrl = wavePaymentLink(currentValue);
-        if (!legacyUrl) return expectedProductLink.present && currentValue === null ? "already-normalized" : "no-url";
-
-        if (existingLinkData) {
-          if (existingLinkData.productId !== productId) throw new Error("The private link record has a mismatched product ID.");
-          if (existingLinkData.wavePaymentUrl !== null
-            && existingLinkData.wavePaymentUrl !== undefined
-            && typeof existingLinkData.wavePaymentUrl !== "string") {
-            throw new Error("The existing private Wave URL is not text.");
-          }
-          const existingUrl = wavePaymentLink(existingLinkData.wavePaymentUrl);
-          if (Object.prototype.hasOwnProperty.call(existingLinkData, "preservedWavePaymentUrls")
-            && !Array.isArray(existingLinkData.preservedWavePaymentUrls)) {
-            throw new Error("The existing preserved Wave links are malformed; they were left unchanged for manual review.");
-          }
-          const archivedUrls = existingLinkData.preservedWavePaymentUrls || [];
-          if (archivedUrls.some(url => typeof url !== "string")) {
-            throw new Error("A preserved Wave link is not text; it was left unchanged for manual review.");
-          }
-          for (const archivedUrl of archivedUrls) {
-            if (archivedUrl.trim()) wavePaymentLink(archivedUrl);
-          }
-          if (legacyUrl !== existingUrl && existingUrl) {
-            const preservedWavePaymentUrls = [...new Set([...archivedUrls, legacyUrl])]
-              .filter(url => url !== existingUrl);
-            if (preservedWavePaymentUrls.length > 20) throw new Error("The product has more than 20 preserved links.");
-            transaction.update(linkRef, {
-              preservedWavePaymentUrls,
-              migrationStatus: "needs_review",
-              updatedAt: serverTimestamp()
-            });
-            return "conflict";
-          }
-          if (existingUrl !== legacyUrl || !existingLinkData.migrationStatus) {
-            transaction.set(linkRef, {
-              productId,
-              wavePaymentUrl: existingUrl || legacyUrl,
-              ...(archivedUrls.length ? { preservedWavePaymentUrls: archivedUrls } : {}),
-              migrationStatus: existingLinkData.migrationStatus === "needs_review" || archivedUrls.length ? "needs_review" : "active",
-              updatedAt: serverTimestamp()
-            }, { merge: true });
-          }
-          return "matched";
+        const existingUrl = wavePaymentLink(linkData.wavePaymentUrl);
+        const archivedUrls = Array.isArray(linkData.preservedWavePaymentUrls)
+          ? linkData.preservedWavePaymentUrls.map(url => wavePaymentLink(url)).filter(Boolean)
+          : [];
+        if (legacyUrl && existingUrl && existingUrl !== legacyUrl) {
+          const preservedWavePaymentUrls = [...new Set([...archivedUrls, legacyUrl])]
+            .filter(url => url !== existingUrl);
+          transaction.update(linkRef, {
+            preservedWavePaymentUrls,
+            migrationStatus: "needs_review",
+            updatedAt: serverTimestamp()
+          });
+          transaction.update(productRef, { wavePaymentUrl: null, updatedAt: serverTimestamp() });
+          return "conflict";
         }
+        if (legacyUrl && !existingUrl) {
+          transaction.update(linkRef, {
+            wavePaymentUrl: legacyUrl,
+            migrationStatus: archivedUrls.length ? "needs_review" : "active",
+            updatedAt: serverTimestamp()
+          });
+        }
+      } else if (legacyUrl) {
         transaction.set(linkRef, {
           productId,
           wavePaymentUrl: legacyUrl,
           migrationStatus: "active",
           updatedAt: serverTimestamp()
         });
-        return "copied";
-      });
-      if (preparation === "missing") {
-        report.failed.push({ productId, productName, error: "Product no longer exists." });
-        continue;
       }
-      if (preparation === "changed") {
-        report.failed.push({ productId, productName, error: "Product or private link changed since the backup. Create a fresh backup and retry." });
-        continue;
-      }
-      if (preparation === "already-normalized") {
-        report.skipped += 1;
-        continue;
-      }
-      if (preparation === "conflict") {
-        report.conflicting.push({ productId, productName });
-      }
-
-      const verification = await runTransaction(db, async transaction => {
-        const productRef = doc(db, "products", productId);
-        const linkRef = doc(db, "productPaymentLinks", productId);
-        const [productSnapshot, linkSnapshot] = await Promise.all([
-          transaction.get(productRef),
-          transaction.get(linkRef)
-        ]);
-        if (!productSnapshot.exists()) return "missing";
-        const productData = productSnapshot.data();
-        if (JSON.stringify(publicWaveLinkState(productData)) !== JSON.stringify(expectedProductLink)) return "changed";
-        if (legacyUrl) {
-          if (!linkSnapshot.exists()) return "private-copy-missing";
-          const linkData = linkSnapshot.data();
-          if (linkData.productId !== productId) return "private-copy-mismatched";
-          const privateUrl = wavePaymentLink(linkData.wavePaymentUrl);
-          const preservedUrls = Array.isArray(linkData.preservedWavePaymentUrls)
-            ? linkData.preservedWavePaymentUrls.map(url => wavePaymentLink(url)).filter(Boolean)
-            : [];
-          if (privateUrl !== legacyUrl && !preservedUrls.includes(legacyUrl)) return "private-copy-unverified";
-          if (preparation === "conflict" && linkData.migrationStatus !== "needs_review") return "conflict-not-marked";
-        }
-        if (productData.wavePaymentUrl === null) return "already-normalized";
-        transaction.update(productRef, { wavePaymentUrl: null, updatedAt: serverTimestamp() });
-        return legacyUrl ? "migrated" : "normalized";
-      });
-      if (verification === "migrated" || verification === "already-normalized") {
-        if (legacyUrl && preparation !== "conflict") report.migrated += 1;
-        else if (!legacyUrl) report.normalized += 1;
-      } else if (verification === "normalized") {
-        report.normalized += 1;
-      } else {
-        report.failed.push({
-          productId,
-          productName,
-          error: `Private-copy verification failed (${verification}); the public field was left unchanged.`
+      if (needsNormalization) {
+        transaction.update(productRef, {
+          wavePaymentUrl: null,
+          updatedAt: serverTimestamp()
         });
+        return legacyUrl ? linkSnapshot.exists() ? "reconciled" : "migrated" : "normalized";
       }
-    } catch (error) {
-      report.failed.push({
-        productId,
-        productName,
-        error: String(error?.message || error)
-      });
-    }
+      return "unchanged";
+    });
+    if (result === "migrated") migrated += 1;
+    else if (result === "normalized") normalized += 1;
+    else if (result === "conflict") conflicts += 1;
   }
-  return report;
+  return { migrated, normalized, conflicts };
 }
 
 export function watchCustomerOrders(uid, callback, onError) {
