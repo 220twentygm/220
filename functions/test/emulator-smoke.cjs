@@ -107,9 +107,6 @@ async function main() {
   const customer = await verifyAuthUser(await createAuthUser("customer@example.test"));
   const otherCustomer = await createAuthUser("other-customer@example.test");
   const deliveryAgent = await verifyAuthUser(await createAuthUser("delivery-agent@example.test"));
-  const inactiveDeliveryAgent = await verifyAuthUser(await createAuthUser("inactive-delivery-agent@example.test"));
-  const wrongDeliveryAgent = await verifyAuthUser(await createAuthUser("wrong-delivery-agent@example.test"));
-  const unverifiedDeliveryAgent = await createAuthUser("unverified-delivery-agent@example.test");
   await db.doc(`admins/${adminUser.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
   await db.doc(`admins/${unverifiedAdmin.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
   await db.doc("settings/store").set({
@@ -125,6 +122,7 @@ async function main() {
     categoryId: "test",
     images: [],
     active: true,
+    wavePaymentUrl: null,
     featured: false,
     newArrival: false,
     sizes: ["M"],
@@ -148,10 +146,7 @@ async function main() {
     deliveryAgentUid: deliveryAgent.localId,
     deliveryAgentEnabled: true
   }, adminUser.idToken);
-  assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, true, "only the admin-configured verified account is enabled for delivery verification");
-  await db.doc(`deliveryAgents/${inactiveDeliveryAgent.localId}`).set({ active: false });
-  await db.doc(`deliveryAgents/${wrongDeliveryAgent.localId}`).set({ active: true });
-  await db.doc(`deliveryAgents/${unverifiedDeliveryAgent.localId}`).set({ active: true });
+  assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, true, "the administrator can configure an eligible delivery agent");
 
   const firestoreApi = `http://${firestoreHost}/v1/projects/demo-twotwenty/databases/(default)/documents`;
   await db.doc(`users/${unverifiedCustomer.localId}`).set({
@@ -342,21 +337,16 @@ async function main() {
   const first = await callFunction("createOrder", orderData, customer.idToken);
   const duplicate = await callFunction("createOrder", orderData, customer.idToken);
   assert.equal(duplicate.orderId, first.orderId, "same request ID must return the original order");
-  assert.match(first.deliveryVerificationCode, /^[A-F0-9]{16}$/, "server creates a high-entropy delivery verification code");
-  assert.equal(duplicate.deliveryVerificationCode, first.deliveryVerificationCode, "idempotent order response preserves its delivery code");
   const pendingOrder = await db.doc(`orders/${first.orderId}`).get();
   assert.equal(pendingOrder.data().products[0].productPrice, 20, "order price must come from Firestore, not customer input");
   assert.equal(pendingOrder.data().subtotal, 40);
   assert.equal(pendingOrder.data().total, 45);
   assert.equal(pendingOrder.data().status, "Pending");
+  assert.equal("deliveryVerificationCode" in pendingOrder.data(), false, "new orders do not generate delivery verification IDs");
+  assert.equal("deliveryVerificationUsedAt" in pendingOrder.data(), false, "new orders do not store delivery verification state");
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "pending requests do not reserve confirmed stock");
-  await db.doc(`orders/${first.orderId}`).update({ deliveryVerificationCode: FieldValue.delete() });
-  const repairedLegacyOrder = await callFunction("createOrder", orderData, customer.idToken);
-  assert.match(repairedLegacyOrder.deliveryVerificationCode, /^[A-F0-9]{16}$/, "idempotent legacy orders receive a generated delivery code");
-  assert.equal((await db.doc(`orders/${first.orderId}`).get()).data().deliveryVerificationCode, repairedLegacyOrder.deliveryVerificationCode);
   const second = await callFunction("createOrder", { ...orderData, requestId: "smoke-order-request-0002" }, customer.idToken);
   assert.equal((await db.collection("orders").get()).size, 2, "duplicate submission must not create another order");
-  assert.notEqual(first.deliveryVerificationCode, second.deliveryVerificationCode, "different orders receive different delivery codes");
   await assert.rejects(
     callFunction("createOrder", {
       ...orderData,
@@ -524,102 +514,6 @@ async function main() {
     }, customer.idToken),
     /Choose a delivery area configured/
   );
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: first.orderNumber, code: first.deliveryVerificationCode }, customer.idToken),
-    /Authorized delivery account/
-  );
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, inactiveDeliveryAgent.idToken),
-    /Authorized delivery account/
-  );
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, wrongDeliveryAgent.idToken),
-    /Authorized delivery account/
-  );
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, unverifiedDeliveryAgent.idToken),
-    /Verify your email address/
-  );
-  await db.doc("settings/store").update({ "deliverySettings.deliveryAgentEnabled": false });
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: "220-UNKNOWN-0000000000000000", code: "0000000000000000" }, deliveryAgent.idToken),
-    /Authorized delivery account/
-  );
-  await db.doc("settings/store").update({ "deliverySettings.deliveryAgentEnabled": true });
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: first.orderNumber, code: "0000000000000000" }, deliveryAgent.idToken),
-    /incorrect/
-  );
-  const deliveryOrder = await callFunction("createOrder", {
-    requestId: "smoke-delivery-code-request-0001",
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test delivery address", deliveryRequired: true, deliveryZone: "Banjul" },
-    paymentMethod: "Test method",
-    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
-  }, customer.idToken);
-  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Confirmed" }, adminUser.idToken);
-  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Processing" }, adminUser.idToken);
-  await callFunction("setOrderStatus", { orderId: deliveryOrder.orderId, status: "Ready for Delivery" }, adminUser.idToken);
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", { orderNumber: deliveryOrder.orderNumber, code: "0000000000000000" }, deliveryAgent.idToken),
-    /incorrect/
-  );
-  const deliveryVerified = await callFunction("verifyDeliveryOrder", {
-    orderNumber: deliveryOrder.orderNumber,
-    code: deliveryOrder.deliveryVerificationCode
-  }, deliveryAgent.idToken);
-  assert.equal(deliveryVerified.verified, true);
-  const deliveredOrder = (await db.doc(`orders/${deliveryOrder.orderId}`).get()).data();
-  assert.equal(deliveredOrder.status, "Delivered");
-  assert.equal(deliveredOrder.deliveredBy, deliveryAgent.localId);
-  assert.equal(deliveredOrder.deliveryVerificationCode, undefined, "a used delivery code is removed");
-  assert.ok(deliveredOrder.deliveryVerificationUsedAt);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await assert.rejects(
-      callFunction("verifyDeliveryOrder", {
-        orderNumber: "220-UNKNOWN-0000000000000000",
-        code: "0000000000000000"
-      }, deliveryAgent.idToken),
-      /incorrect/
-    );
-  }
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", {
-      orderNumber: "220-UNKNOWN-0000000000000000",
-      code: "0000000000000000"
-    }, deliveryAgent.idToken),
-    /Too many verification attempts/
-  );
-  const replacementDeliveryAgent = await verifyAuthUser(await createAuthUser("replacement-delivery-agent@example.test"));
-  await callFunction("saveDeliverySettings", {
-    deliveryWhatsAppNumber: "+2201234567",
-    deliveryFee: 5,
-    deliveryInstructions: "",
-    deliveryZones: [{ name: "Banjul", fee: 12.5 }],
-    deliveryAgentUid: replacementDeliveryAgent.localId,
-    deliveryAgentEnabled: true
-  }, adminUser.idToken);
-  assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, false, "reassignment deactivates the previous delivery agent");
-  await assert.rejects(
-    callFunction("verifyDeliveryOrder", {
-      orderNumber: "220-UNKNOWN-0000000000000000",
-      code: "0000000000000000"
-    }, deliveryAgent.idToken),
-    /Authorized delivery account/
-  );
-  const replacementOrder = await callFunction("createOrder", {
-    requestId: "smoke-order-reassigned-delivery-agent-0001",
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test delivery address", deliveryRequired: true, deliveryZone: "Banjul" },
-    paymentMethod: "Test method",
-    items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
-  }, customer.idToken);
-  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Confirmed" }, adminUser.idToken);
-  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Processing" }, adminUser.idToken);
-  await callFunction("setOrderStatus", { orderId: replacementOrder.orderId, status: "Ready for Delivery" }, adminUser.idToken);
-  const replacementVerification = await callFunction("verifyDeliveryOrder", {
-    orderNumber: replacementOrder.orderNumber,
-    code: replacementOrder.deliveryVerificationCode
-  }, replacementDeliveryAgent.idToken);
-  assert.equal(replacementVerification.verified, true, "the newly configured active delivery agent can verify orders");
   await db.doc("orders/open-wave-order").set({
     orderId: "open-wave-order",
     orderNumber: "220-OPEN-WAVE-0000000000000000",
@@ -645,7 +539,7 @@ async function main() {
       deliveryFee: 5,
       instructions: "",
       zones: [],
-      deliveryAgentUid: replacementDeliveryAgent.localId,
+      deliveryAgentUid: deliveryAgent.localId,
       deliveryAgentEnabled: true
     }
   });
@@ -714,7 +608,7 @@ async function main() {
   assert.equal(afterPreorderCancellation.data().preorderReserved, 0, "pre-order cancellation releases its reserved limit");
   assert.equal(afterPreorderCancellation.data().variants[0].stock, 3, "pre-orders do not mutate physical stock");
   assert.equal(preorderResult.requests.length, 1);
-  console.log("Firebase emulator checks passed: built-in email verification links, trusted Google/password provider policy, verified and unverified order gates, protected legacy challenge records, admin-only product Wave links, single-product manual Wave orders and confirmation, admin permissions, order ownership and amendments, delivery verification, idempotency, atomic stock workflows, and pre-orders.");
+  console.log("Firebase emulator checks passed: built-in email verification links, trusted Google/password provider policy, verified and unverified order gates, protected legacy challenge records, admin-only product Wave links, single-product manual Wave orders and confirmation, admin permissions, order ownership and amendments, idempotency, atomic stock workflows, and pre-orders.");
 }
 
 main().catch(error => {

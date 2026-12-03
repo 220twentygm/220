@@ -25,7 +25,7 @@ An active product marked `preorderEnabled` is request-only: customers cannot use
 - `migrationStatus`: `active`, `needs_review`, `resolved`, or `inactive`
 - `updatedAt`: Firestore server timestamp
 
-Only administrators can read or write this collection. The admin product editor manages the active link. Before migration, the admin dashboard downloads a server-backed JSON backup of every public and private product link, including orphan private records. Migration then uses two separate Firestore transactions per product: first it copies or reconciles the exact URL into this collection; in a later transaction it reads back and verifies that copy before setting `products/{productId}.wavePaymentUrl` to `null`. A stale product/link snapshot, malformed record, failed write, or failed verification leaves that product's public field unchanged and is reported for retry or review. If a public legacy value differs from an existing private value, both are retained in this admin-only document, the product is marked `needs_review`, and acceptance is blocked until an administrator explicitly selects the active link in the product editor. The other links remain preserved privately.
+Only administrators can read or write this collection. The admin product editor manages the active link. Before migration, the Products tab can export a server-read JSON backup containing every product's public Wave field, every matching private record, and orphan private records. The migration requires an explicit confirmation that the backup was saved, rechecks that live link data still matches the backup, copies each legacy value in a transaction, reads the private copy back from Firestore, and only then clears the public field in a second transaction. It can resume safely from the original backup after partial completion. If a public legacy value differs from an existing private value, both are retained in this admin-only document, the product is marked `needs_review`, and acceptance is blocked until an administrator explicitly selects the active link in the product editor. The other links remain preserved privately.
 
 ### `categories/{categoryId}`
 
@@ -47,7 +47,7 @@ Only an authenticated admin can create or update canonical orders in Firestore. 
 
 Accepted orders contain `customerUid`, customer/delivery details, current product and variant snapshots, admin-verified prices, subtotal, delivery fee, total, currency, `paymentStatus`, workflow `status`, `inventoryCommitted`/`preorderReserved`, exact product-specific Wave URLs, and timestamps. Standard orders begin `Awaiting payment`; their payment is still pending. After manually checking receipt in Wave Business, an admin records `Payment confirmed`, then advances the order to `Preparing`, `Ready`, and `Completed`. Cancelling an unpaid accepted order restores its stock or pre-order capacity once.
 
-Every submitted item field, including its quoted price, is customer-controlled. Acceptance ignores customer prices for order totals and uses current product documents. The admin must contact the customer to confirm the current item prices and delivery fee, then record that agreement in a required note before any request can be accepted. If a price changed since submission, the admin UI also highlights it. Each item must have a valid product/variant reference, positive integer quantity, matching current size/colour, and valid quote shape; unavailable products, variants, stock/capacity, or delivery details block acceptance. A changed variant or quantity requires a new customer request. Delivery status is admin-managed; no delivery verification code is generated or accepted by the browser.
+Every submitted item field, including its quoted price, is customer-controlled. Acceptance ignores customer prices for order totals and uses current product documents. The admin must contact the customer to confirm the current item prices and delivery fee, then record that agreement in a required note before any request can be accepted. If a price changed since submission, the admin UI also highlights it. Each item must have a valid product/variant reference, positive integer quantity, matching current size/colour, and valid quote shape; unavailable products, variants, stock/capacity, or delivery details block acceptance. A changed variant or quantity requires a new customer request. Delivery status is managed through the authenticated driver assignment workflow; customer and driver verification codes are not used.
 
 ### `users/{uid}`
 
@@ -68,6 +68,22 @@ The custom OTP implementation has been removed from the website and Functions so
 
 Only the signed-in owner can read, save, or remove their saved products. Saved products are references to public active product documents; they do not copy product prices or catalogue data.
 
+### Customer notifications and announcements
+
+- `users/{uid}/notifications/{notificationId}` stores private order events; the user can read their own events and update only `readAt`.
+- `announcements/{announcementId}` stores shared admin-published messages and new-product announcements so users who sign in later can still read them.
+- `users/{uid}/announcementReads/{announcementId}` stores the owner's read receipt for one shared announcement.
+
+Customers cannot create or edit shared announcements or access another user's private notifications/read receipts. Assigned drivers may create only the exact fixed-format customer notification corresponding to their delivery status, with an internal account destination; rules reject arbitrary notification copy or external URLs. Announcements are in-app only; they do not send email, SMS, or push notifications.
+
+### Driver assignments
+
+- `deliveryAgents/{uid}` is configured by an admin with `uid`, `fullName`, `whatsappNumber`, `active`, and timestamps.
+- `deliveries/{orderId}` contains the assigned driver's dispatch details and status; only admins and the assigned driver can read it.
+- `customerDeliveryInfo/{orderId}` contains customer-safe delivery progress. The assigned driver's WhatsApp link is blank until the driver accepts.
+
+Only an admin can assign or reassign a driver, and assignment requires an order whose payment status is `Paid`. Drivers can accept/decline their own assignment and move it through permitted delivery states; they cannot access canonical orders, payment state, or inventory. Customers can read only their own delivery information. Assignment and status changes use Firestore transactions, and WhatsApp messages are prepared for admin review rather than sent automatically.
+
 ### `admins/{uid}`
 
 - Document ID is the Firebase Authentication UID.
@@ -80,12 +96,12 @@ Customers cannot create or edit these documents from the website. Legacy challen
 
 - `storeName`, `slogan`, `currency`, `country`, `whatsappNumber`
 - `deliverySettings`: `{ deliveryWhatsAppNumber, deliveryFee, zones: [{ name, fee }], instructions }`; configured area fees take priority over the default fee
-- Legacy `deliveryAgentUid`, `deliveryAgentEnabled`, `availablePaymentMethods`, and `waveCheckoutEnabled` values may remain in existing data; the Spark checkout does not use them
+- Legacy `deliveryAgentUid`, `deliveryAgentEnabled`, `availablePaymentMethods`, and `waveCheckoutEnabled` values may remain in existing data; new driver assignments use `deliveryAgents/{uid}`
 - `socialLinks`: `{ whatsappUrl, tiktokUrl }` (optional HTTPS links)
 - `homepage`: announcement and up to three promotional banners, each with `enabled`, `eyebrow`, `title`, `body`, `link`, and `cta`
 - `updatedAt`: server timestamp
 
-The admin Delivery Settings tab lets admins configure Gambian delivery areas, fees, instructions, and the delivery contact's WhatsApp number. The number must use international E.164 format (for example `+2201234567`). Admin changes are direct Firestore SDK writes restricted by the rules. Only `settings/store` is public-readable because the catalogue/checkout uses it; do not put credentials or private secrets in the public store document. Delivery completion is manually updated by an admin; delivery-agent self-service verification is not available in the Spark workflow.
+The admin Delivery Settings tab lets admins configure Gambian delivery areas, fees, and instructions. The admin Drivers tab separately configures driver WhatsApp numbers. Numbers must use international E.164 format (for example `+2201234567`). Admin changes are direct Firestore SDK writes restricted by the rules. Only `settings/store` is public-readable because the catalogue/checkout uses it; do not put credentials or private secrets in the public store document.
 
 Configure only areas and fees confirmed by the business. Set a default `deliveryFee` to `0` only if delivery is genuinely free; leave it unset if no default is intended. Area-specific fees take priority over the default. WhatsApp and TikTok footer buttons remain visibly marked as coming soon until HTTPS links are entered.
 
@@ -97,8 +113,8 @@ The repository retains legacy Wave API checkout and webhook code under `function
 
 Server-only collections:
 
-- `waveWebhookEvents`, `waveTransactions`, and `deliveryVerificationAttempts` are legacy server-only collections; the browser is denied access.
-- `deliveryAgents/{uid}` records may remain from the previous workflow; new Spark orders do not rely on them.
+- `waveWebhookEvents` and `waveTransactions` are legacy server-only collections; the browser is denied access.
+- Delivery driver assignments are stored in the `deliveryAgents`, `deliveries`, and `customerDeliveryInfo` collections described above.
 - `orders/{orderId}/amendments/{amendmentId}` is retained for legacy audit data.
 
 ### `preorders/{preorderId}` (optional storefront feature)
@@ -113,7 +129,7 @@ The deployable rules are in [`firestore.rules`](./firestore.rules). They explici
 firebase deploy --only firestore:rules --project twenty-10fb9
 ```
 
-Public visitors can query only active products whose `wavePaymentUrl` field is explicitly null, and active categories; `settings/store` is public-readable. The active-product query includes the null-field condition so Firestore can prove that each returned product is safe to expose. Admins alone can access `productPaymentLinks` and read/write products/categories/settings. Users can read their own profile and edit only their profile fields; saved product references are owner-only. Verified customers can create immutable order requests and query only requests belonging to their Auth UID. Requests are treated as untrusted until admin review. Customers can read only their own accepted orders and cannot create or modify canonical orders, prices, payment status, product stock, or admin records. Admins alone can accept requests, update stock, confirm payment, and change order statuses. Firebase Auth's trusted `email_verified` claim gates request creation; an unverified email/password account cannot bypass it by editing Firestore. The Wave API/webhook, delivery verification, and other legacy server-only collections remain inaccessible to browser clients.
+Public visitors can query only active products whose `wavePaymentUrl` field is explicitly null, and active categories; `settings/store` is public-readable. The active-product query includes the null-field condition so Firestore can prove that each returned product is safe to expose. Admins alone can access `productPaymentLinks` and read/write products/categories/settings. Users can read their own profile, notifications, saved products, and delivery information, and can edit only their profile fields/read markers. Global announcements are admin-written and signed-in readable. Verified customers can create immutable order requests and query only requests belonging to their Auth UID. Requests are treated as untrusted until admin review. Customers can read only their own accepted orders and cannot create or modify canonical orders, prices, payment status, product stock, or admin records. Admins alone can accept requests, update stock, confirm payment, assign drivers, and change order statuses. Drivers can read only assignments addressed to their UID and can update only permitted delivery states. Firebase Auth's trusted `email_verified` claim gates request creation; an unverified email/password account cannot bypass it by editing Firestore. Wave transaction and webhook records remain inaccessible to browser clients.
 
 ## Firebase Console and deployment checklist
 
@@ -150,7 +166,7 @@ Public visitors can query only active products whose `wavePaymentUrl` field is e
    The command above is provided for manual use only; no rules are deployed by this task. Existing deployed Cloud Functions, if any, are not changed or removed. The current storefront does not invoke them.
 8. Configure Authentication authorized domains and the verification email template as described above.
 9. Create the first admin as described below.
-10. When ready to switch to private Wave-link storage, first publish the updated site through the existing GitHub Pages workflow, then deploy the reviewed Firestore rules immediately. The updated storefront filters out unnormalized products, and the rules deny customer reads of any product whose Wave field is not null. During this brief transition, old rules still expose existing legacy URLs; minimize that interval. Once both are active, sign in as an authorized admin and open **Products**. Download and securely retain the complete Wave-link JSON backup, then choose **Run verified migration** and confirm the backup is saved. The dashboard compares the live data with that backup before starting, uses separate copy and read-back verification transactions, and displays migrated, skipped, normalized, conflicting, failed, and post-migration verification results. It is safe to retry after downloading a fresh backup; it does not overwrite differing links. Products with conflicts remain unavailable for acceptance until reviewed, while products not yet normalized remain hidden from customers.
+10. When ready to switch to private Wave-link storage, first publish the updated site through the existing GitHub Pages workflow, then deploy the reviewed Firestore rules immediately. The updated storefront filters out unnormalized products, and the rules deny customer reads of any product whose Wave field is not null. During this brief transition, old rules still expose existing legacy URLs; minimize that interval. Once both are active, sign into the admin dashboard, download and save a Wave-link backup from **Products**, then run **Back up & secure legacy links** and confirm the backup file was saved. The migration is admin-only and resumable; it re-reads live data, verifies each private copy before clearing the public field, does not overwrite differing links, and products with conflicts remain unavailable for acceptance until reviewed. Products not yet normalized are hidden from customers until migration finishes.
 11. Sign in and configure confirmed store settings, product links, and delivery fees. Admin acceptance requires current stock, price and variant to match, plus a recorded customer agreement to current item prices and delivery fees.
 12. Run `npm run build` and deploy the site through the existing GitHub Pages workflow. Firebase Hosting and Cloud Functions are not required.
 

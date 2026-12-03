@@ -1,9 +1,9 @@
 import { firebaseReady } from "./firebase.ts";
 import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, logoutCustomer, resetPassword, sendCustomerVerificationEmail, refreshEmailVerification, hasVerifiedCustomerEmail, updateCustomerProfile, watchCustomerProfile, watchSavedProducts, setSavedProduct } from "./auth.js";
 import { watchCatalog } from "./catalog.js";
-import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, clearCart, cartItemKey } from "./cart.js";
+import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, removeCartItems, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, updateOrderStatus, confirmManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, migrateLegacyWavePaymentLinks } from "./admin.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveDeliverySettings, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -11,7 +11,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], productPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false }, adminErrors: {}, isSubmittingOrder: false, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], productPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
 const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -194,16 +194,21 @@ function card(product) {
 }
 
 function renderSocialLinks() {
-  const root = document.querySelector("#social-links");
-  if (!root) return;
   const links = [
-    { label: "Instagram", url: "https://www.instagram.com/2twenty.gm?utm_source=qr&bqrl=cnNtbnZhc2ZrZnVh" },
-    { label: "WhatsApp", url: secureExternalLink(state.settings.store?.socialLinks?.whatsappUrl) },
-    { label: "TikTok", url: secureExternalLink(state.settings.store?.socialLinks?.tiktokUrl) }
+    { label: "WhatsApp", url: secureExternalLink(state.settings.store?.socialLinks?.whatsappUrl), icon: '<circle cx="12" cy="12" r="9"/><path d="m8 7 2 4-1 1c1 2 2 3 4 4l1-1 4 2-1 2c-1 1-3 1-5 0-4-2-7-5-8-9-1-2 0-4 1-4z"/>' },
+    { label: "TikTok", url: secureExternalLink(state.settings.store?.socialLinks?.tiktokUrl), icon: '<path d="M14 4v11.2a3.8 3.8 0 1 1-3-3.7"/><path d="M14 4c.5 3 2.2 4.7 5 5"/>' },
+    { label: "Instagram", url: "https://www.instagram.com/2twenty.gm?utm_source=qr&bqrl=cnNtbnZhc2ZrZnVh", icon: '<rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.8" r=".7" fill="currentColor"/>' }
   ];
-  root.innerHTML = links.map(item => item.url
-    ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${item.label}<span aria-hidden="true"> ↗</span></a>`
-    : `<button class="social-link-disabled" type="button" disabled>${item.label}<small>Coming soon</small></button>`).join("");
+  const markup = links.map(item => {
+    const icon = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${item.icon}</svg>`;
+    return item.url
+      ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" aria-label="${item.label}, opens in a new tab">${icon}<span>${item.label}</span><span aria-hidden="true">↗</span></a>`
+      : `<span class="social-link-disabled" aria-label="${item.label} link not configured">${icon}<span>${item.label}</span><small>Not configured</small></span>`;
+  }).join("");
+  for (const selector of ["#top-social-links", "#social-links"]) {
+    const root = document.querySelector(selector);
+    if (root) root.innerHTML = markup;
+  }
 }
 
 function collectionSection(title, kicker, products, linkText = "Shop all") {
@@ -377,7 +382,7 @@ function productPage(id) {
     <label class="choice-label">Colour</label><div class="choice-row">${colors.map(color => `<button class="choice-button ${state.selectedColor === color ? "selected" : ""}" data-color="${escapeHtml(color)}">${escapeHtml(color)}</button>`).join("")}</div>
     <div class="stock-note">${chosen ? requestOnly ? preorder ? "Pre-order request · no payment taken online" : "Pre-orders are currently closed" : available ? `${chosen.stock} available` : "Sold out in this size and colour" : "This size and colour combination is not offered."}</div>
     <label class="choice-label" for="product-quantity">Quantity</label><div class="quantity-control"><button data-quantity="-1" aria-label="Decrease quantity">−</button><span id="product-quantity">${state.selectedQuantity || 1}</span><button data-quantity="1" aria-label="Increase quantity" ${requestOnly ? !preorder : !available ? "disabled" : ""}>+</button></div>
-    <div class="detail-actions">${requestOnly ? preorder ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="preorder">Pre-order</button>` : `<button class="button" disabled>Pre-orders closed</button>` : available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy now</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
+    <div class="detail-actions">${requestOnly ? preorder ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy Now</button>` : `<button class="button" disabled>Pre-orders closed</button>` : available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy Now</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
     ${requestOnly ? `<div class="preorder-quick-links">${preorderContactLink ? `<a class="text-link" href="${escapeHtml(preorderContactLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div>` : `<button class="remove-link save-product-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button>`}
     ${preorder && product.expectedArrival ? `<p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival)}</p>` : ""}
     <p class="stock-note">Condition: ${escapeHtml(product.condition || "Not specified")} · SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
@@ -424,11 +429,10 @@ function productChoiceVariant() {
 function cartDrawer() {
   const items = getItems();
   const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
-  const hasPreorders = items.some(item => item.preorder);
   overlay.innerHTML = `<div class="drawer-backdrop" data-action="close-overlay"><aside class="drawer" role="dialog" aria-modal="true" aria-label="Shopping bag" data-stop>
     <div class="drawer-header"><h2>Your bag <span class="cart-count-inline">(${getCount()})</span></h2><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
-    ${items.length ? items.map(item => { const currentProduct = productById(item.productId); const currentPrice = Number(currentProduct?.price ?? item.price); const variants = currentProduct?.variants || []; return `<div class="cart-row" data-cart-key="${escapeHtml(cartItemKey(item))}">${renderImage(currentProduct ? imageFor(currentProduct) : item.image, item.name)}<div><h3>${escapeHtml(item.name)}</h3><div class="cart-meta">${item.preorder ? "Pre-order · " : ""}${money(currentPrice)} each</div><div style="display:flex;gap:5px;margin:8px 0"><select class="select cart-variant-select" data-cart-variant="${escapeHtml(cartItemKey(item))}" aria-label="Size and colour">${variants.map(variant => `<option value="${escapeHtml(variant.id)}" ${variant.id === item.variantId ? "selected" : ""}>${escapeHtml(variant.size)} · ${escapeHtml(variant.color)}${!item.preorder && !variant.stock ? " · Sold out" : ""}</option>`).join("")}</select></div><div class="quantity-control"><button data-cart-qty="-1" aria-label="Decrease">−</button><span>${item.quantity}</span><button data-cart-qty="1" aria-label="Increase">+</button></div><br><button class="remove-link" data-action="remove-cart">Remove</button></div><strong>${money(currentPrice * item.quantity)}</strong></div>`; }).join("") : `<div class="empty-state" style="margin-top:24px"><h3>Your bag is taking a breather.</h3><p>Explore the collection and add something you love.</p><button class="button button-outline" data-action="continue-shopping">Continue shopping</button></div>`}
-    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>${hasPreorders ? "Pre-order estimate" : "Estimated item value"}</span><strong>${money(subtotal)}</strong></div><div class="cart-total"><span>Payment</span><strong>Not due now</strong></div><p class="cart-disclaimer">${hasPreorders ? "Pre-orders are requests only; quantities are not reserved until accepted." : "The team checks current prices, availability and delivery before accepting."}</p><p class="cart-trust-note">Review your products, variants and quantities before sending your request. Submitting does not accept the order, reserve stock, or require payment. <a href="#policies">Store policies</a></p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
+    ${items.length ? items.map(item => { const currentProduct = productById(item.productId); const currentPrice = Number(currentProduct?.price ?? item.price); const variants = currentProduct?.variants || []; const key = cartItemKey(item); return `<div class="cart-row" data-cart-key="${escapeHtml(key)}">${renderImage(currentProduct ? imageFor(currentProduct) : item.image, item.name)}<div><h3>${escapeHtml(item.name)}</h3><div class="cart-meta">${item.preorder ? "Pre-order request · " : "In stock · "}${money(currentPrice)} each</div><div style="display:flex;gap:5px;margin:8px 0"><select class="select cart-variant-select" data-cart-variant="${escapeHtml(key)}" aria-label="Size and colour">${variants.map(variant => `<option value="${escapeHtml(variant.id)}" ${variant.id === item.variantId ? "selected" : ""}>${escapeHtml(variant.size)} · ${escapeHtml(variant.color)}${!item.preorder && !variant.stock ? " · Sold out" : ""}</option>`).join("")}</select></div><div class="quantity-control"><button data-cart-qty="-1" aria-label="Decrease">−</button><span>${item.quantity}</span><button data-cart-qty="1" aria-label="Increase">+</button></div><br><button class="remove-link" data-action="remove-cart">Remove</button><button class="button button-outline button-small cart-buy-now" data-action="buy-cart-item" data-cart-key="${escapeHtml(key)}">Buy Now</button></div><strong>${money(currentPrice * item.quantity)}</strong></div>`; }).join("") : `<div class="empty-state" style="margin-top:24px"><h3>Your bag is taking a breather.</h3><p>Explore the collection and add something you love.</p><button class="button button-outline" data-action="continue-shopping">Continue shopping</button></div>`}
+    ${items.length ? `<div class="cart-summary"><div class="cart-total"><span>Estimated item value</span><strong>${money(subtotal)}</strong></div><div class="cart-total"><span>Payment</span><strong>Not due now</strong></div><p class="cart-disclaimer">In-stock orders and pre-order requests can be submitted together. They are reviewed separately; stock is reserved only after admin acceptance.</p><p class="cart-trust-note">Each Buy Now button submits only that product. Continue checkout submits the remaining bag contents. No payment is due until the team accepts the request and confirms the amount. <a href="#policies">Store policies</a></p><button class="button" data-action="checkout">Continue to checkout</button></div>` : ""}</aside></div>`;
 }
 
 function authModal(mode = "signin") {
@@ -454,16 +458,21 @@ function accountPage() {
   state.emailVerification.inCheckout = false;
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
-    <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
-    ${!hasVerifiedCustomerEmail(user) ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
-    <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
-    ${state.auth.isDeliveryAgent ? `<section class="settings-section"><h3>Delivery status</h3><p class="modal-footnote">For this Spark-only setup, delivery verification is recorded by an administrator after the delivery team confirms completion. Contact the store administrator to update an order; no customer-supplied code will change an order directly.</p></section>` : ""}
-    <div class="form-actions"><button class="button button-outline" data-action="orders">Your orders</button><button class="button button-outline" data-action="signout">Sign out</button></div>
-    ${state.auth.isAdmin ? `<p><a href="#admin" class="text-link" data-action="close-overlay">Open admin dashboard ↗</a></p>` : ""}
-    <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
-    <div id="account-orders"></div></section></div>`;
+    <nav class="account-tabs" aria-label="Account sections"><button class="${state.accountTab === "profile" ? "active" : ""}" data-account-tab="profile">Profile</button><button class="${state.accountTab === "orders" ? "active" : ""}" data-account-tab="orders">Orders</button><button class="${state.accountTab === "notifications" ? "active" : ""}" data-account-tab="notifications">Notifications <span class="unread-count">${unreadNotificationCount()}</span></button></nav>
+    <section class="account-panel" data-account-panel="profile" ${state.accountTab !== "profile" ? "hidden" : ""}>
+      <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
+      ${!hasVerifiedCustomerEmail(user) ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
+      <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
+      ${state.auth.isDeliveryAgent ? `<p class="modal-footnote"><a class="text-link" href="#driver" data-action="close-overlay">Open driver dashboard ↗</a></p>` : ""}
+      <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
+    </section>
+    <section class="account-panel" data-account-panel="orders" ${state.accountTab !== "orders" ? "hidden" : ""}><div id="account-orders"></div></section>
+    <section class="account-panel" data-account-panel="notifications" ${state.accountTab !== "notifications" ? "hidden" : ""}><div id="account-notifications"></div></section>
+    <div class="form-actions"><button class="button button-outline" data-action="signout">Sign out</button>${state.auth.isAdmin ? `<a href="#admin" class="button button-outline" data-action="close-overlay">Admin dashboard</a>` : ""}</div>
+    </section></div>`;
   renderCustomerProfile();
   renderSavedProducts();
+  renderCustomerNotifications();
   state.orderUnsubscribe?.();
   state.customerRequestUnsubscribe?.();
   state.preorderUnsubscribe?.();
@@ -616,6 +625,48 @@ function renderCustomerOrders() {
     : `<p class="modal-footnote">Your orders will appear here.</p>`;
 }
 
+function unreadNotificationCount() {
+  const readIds = new Set(state.announcementReads.map(item => item.announcementId || item.id));
+  return state.customerNotifications.filter(item => !item.readAt).length
+    + state.announcements.filter(item => !readIds.has(item.id)).length;
+}
+
+function renderCustomerNotifications() {
+  const count = unreadNotificationCount();
+  const badge = document.querySelector("#notification-count");
+  if (badge) {
+    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.hidden = count === 0;
+  }
+  const tabBadge = document.querySelector(".account-tabs .unread-count");
+  if (tabBadge) tabBadge.textContent = count > 99 ? "99+" : String(count);
+  const root = document.querySelector("#account-notifications");
+  if (!root) return;
+  if (!state.notificationsReady) {
+    root.innerHTML = `<section class="orders-loading" role="status" aria-busy="true"><span class="order-skeleton-row skeleton-shimmer"></span><span class="order-skeleton-row skeleton-shimmer"></span></section>`;
+    return;
+  }
+  if (state.notificationError) {
+    root.innerHTML = `<div class="store-notice" role="alert">Notifications could not be loaded: ${escapeHtml(state.notificationError)}</div>`;
+    return;
+  }
+  const readIds = new Set(state.announcementReads.map(item => item.announcementId || item.id));
+  const rows = [
+    ...state.customerNotifications.map(item => ({ ...item, source: "personal", isRead: Boolean(item.readAt) })),
+    ...state.announcements.map(item => ({ ...item, source: "announcement", isRead: readIds.has(item.id) }))
+  ].sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
+  if (!rows.length) {
+    root.innerHTML = `<div class="empty-state"><p class="section-kicker">Your notifications</p><h3>All caught up.</h3><p>Order updates and Two Twenty announcements will appear here.</p></div>`;
+    return;
+  }
+  root.innerHTML = `<div class="notification-toolbar"><div><p class="section-kicker">Your notifications</p><h3>${count ? `${count} unread` : "You're all caught up"}</h3></div><button class="table-action" data-action="mark-all-notifications" ${count ? "" : "disabled"}>Mark all as read</button></div><div class="notification-list">${rows.map(item => {
+    const actionUrl = String(item.actionUrl || "");
+    const internal = actionUrl.startsWith("#");
+    const image = item.productImage ? renderImage(imageUrl(item.productImage), item.productName || item.title, "notification-image") : "";
+    return `<article class="notification-card ${item.isRead ? "is-read" : "is-unread"}">${image}<div class="notification-copy"><div class="notification-heading"><strong>${escapeHtml(item.title || "Two Twenty update")}</strong><span>${escapeHtml(timestampDate(item.createdAt).toLocaleString())}</span></div><p>${escapeHtml(item.message || item.productDescription || "")}</p>${item.productDescription ? `<p class="notification-description">${escapeHtml(item.productDescription)}</p>` : ""}<div class="notification-actions">${item.actionLabel && actionUrl ? `<button class="button button-outline button-small" data-action="open-notification" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}" data-destination="${escapeHtml(actionUrl)}" data-internal="${internal}">${escapeHtml(item.actionLabel)}</button>` : ""}${!item.isRead ? `<button class="remove-link" data-action="mark-notification-read" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}">Mark as read</button>` : ""}</div></div></article>`;
+  }).join("")}</div>`;
+}
+
 function customerRequestCard(request) {
   const items = Array.isArray(request.items) ? request.items : [];
   const itemSummary = items.map(item => `${escapeHtml(item.productName || "Product")} · ${escapeHtml(item.size || "")} / ${escapeHtml(item.color || "")} × ${Number(item.quantity) || 0}`).join("<br>");
@@ -631,17 +682,21 @@ function orderCard(order) {
   const amended = order.activeAmendment?.changes || {};
   const products = items.map(item => `${escapeHtml(item.productName || item.name)} (${escapeHtml(item.selectedSize || item.size)} / ${escapeHtml(item.selectedColor || item.color)}) × ${item.quantity}`).join("<br>");
   const fulfilment = order.deliveryRequired === false || order.deliveryMethod === "Pickup" ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}${amended.deliveryAddress ?? order.deliveryAddress ? ` · ${escapeHtml(amended.deliveryAddress ?? order.deliveryAddress)}` : ""}`;
-  const deliveryCode = order.deliveryRequired !== false && order.deliveryVerificationCode && !order.deliveryVerificationUsedAt
-    ? `<p class="modal-footnote"><strong>Delivery verification code:</strong> <code>${escapeHtml(order.deliveryVerificationCode)}</code><br>Share this code with the delivery person when your order arrives.</p>`
-    : order.deliveryVerificationUsedAt ? `<p class="modal-footnote">Delivery verified.</p>` : "";
+  const delivery = state.customerDeliveryInfo.find(item => item.orderId === order.id);
+  const deliveryStatus = delivery?.status ? `<br>Delivery: ${escapeHtml(delivery.status)}` : "";
+  const driverContact = delivery?.status === "Driver Accepted" && secureExternalLink(delivery.driverWhatsAppUrl)
+    ? `<a class="order-wave-link" href="${escapeHtml(secureExternalLink(delivery.driverWhatsAppUrl))}" target="_blank" rel="noopener noreferrer">Contact your driver on WhatsApp ↗</a>`
+    : "";
   const waveLinks = items.map((item, index) => {
     const link = secureWavePaymentLink(item.wavePaymentUrl);
     return link ? `<a class="order-wave-link" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Pay for ${escapeHtml(item.productName || `item ${index + 1}`)} with Wave ↗</a>` : "";
   }).filter(Boolean).join("");
-  const paymentHelp = order.paymentStatus !== "Paid"
-    ? `<p class="order-payment-note">Payment is awaiting confirmation. Opening Wave does not confirm payment. The store will update this status after checking receipt.</p>${order.paymentInstructions ? `<p class="modal-footnote">${escapeHtml(order.paymentInstructions)}</p>` : ""}${waveLinks ? `<div class="order-wave-links">${waveLinks}</div>` : `<p class="modal-footnote">Contact the store for payment instructions.</p>`}`
-    : `<p class="order-payment-note">Payment confirmed by the Two Twenty team.</p>`;
-  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>Payment: ${escapeHtml(order.paymentStatus || "Pending")}<br>${fulfilment}<br>${products}</p>${paymentHelp}${deliveryCode}</article>`;
+  const paymentHelp = order.paymentStatus === "Rejected"
+    ? `<p class="order-payment-note">Payment was not confirmed by the Two Twenty team. This unpaid order has been cancelled; contact the store if you believe this is an error.</p>`
+    : order.paymentStatus !== "Paid"
+      ? `<p class="order-payment-note"><strong>Please wait while we process your order.</strong> This usually takes 1–5 minutes. Your order is awaiting manual payment review. Opening Wave or returning from Wave never proves payment; only an administrator can confirm receipt after checking the Wave Business account.</p>${order.paymentInstructions ? `<p class="modal-footnote">${escapeHtml(order.paymentInstructions)}</p>` : ""}${waveLinks ? `<div class="order-wave-links">${waveLinks}</div>` : `<p class="modal-footnote">Contact the store for payment instructions.</p>`}`
+      : `<p class="order-payment-note">Payment confirmed manually by the Two Twenty team.</p>`;
+  return `<article class="order-card"><div class="order-card-head"><strong>${escapeHtml(order.orderNumber || order.orderId || order.id)}</strong><span class="status-pill">${escapeHtml(statusForDisplay(order.status))}</span></div><p>${escapeHtml(timestampDate(order.createdAt).toLocaleDateString())} · ${order.total == null ? "Delivery total to be confirmed" : money(order.total)}<br>Payment: ${escapeHtml(order.paymentStatus || "Pending")}${deliveryStatus}<br>${fulfilment}<br>${products}</p>${paymentHelp}${delivery?.driverName ? `<p class="modal-footnote">Driver: ${escapeHtml(delivery.driverName)}</p>` : ""}${driverContact}</article>`;
 }
 
 function emailVerificationPanel() {
@@ -660,9 +715,22 @@ function setEmailVerificationMessage(message) {
   if (output) output.textContent = message;
 }
 
-function checkoutModal() {
-  const items = getItems();
-  const preorders = items.some(item => item.preorder);
+function checkoutModal(selection = null, sourceCartKeys = null) {
+  if (selection) {
+    state.checkoutItems = selection.map(item => ({ ...item }));
+    state.checkoutSourceKeys = sourceCartKeys || [];
+  } else if (!state.checkoutItems) {
+    state.checkoutItems = getItems();
+    state.checkoutSourceKeys = state.checkoutItems.map(cartItemKey);
+  }
+  const items = state.checkoutItems || [];
+  if (!items.length) {
+    notify("Your bag is empty.", "error");
+    return;
+  }
+  const preorders = items.every(item => item.preorder);
+  const mixed = items.some(item => item.preorder) && items.some(item => !item.preorder);
+  const itemSummary = items.map(item => `<li>${escapeHtml(item.name)} · ${escapeHtml(item.size)} / ${escapeHtml(item.color)} × ${item.quantity} · ${item.preorder ? "Pre-order" : "In stock"}</li>`).join("");
   if (!state.auth.user) {
     overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>Sign in to continue</h2><button class="close-button" data-action="close-overlay">×</button></div><p class="modal-footnote">Orders are linked to your customer account so you can follow their status.</p><button class="button" data-action="open-signin">Sign in / create account</button></section></div>`;
     return;
@@ -677,8 +745,9 @@ function checkoutModal() {
   const zones = deliveryZones();
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="checkout-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">${preorders ? "Order ahead" : "Two Twenty / Checkout"}</p><h2 id="checkout-title">${preorders ? "Pre-order details" : "Your details"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
-    <section class="checkout-trust request-checkout-note"><p class="section-kicker">Shop with confidence</p><h3>${preorders ? "Your pre-order request" : "Your order request"}</h3><p>Submitting this checkout sends your selected pieces and contact details to our team for review. It does not mean your order has been accepted, reserve stock, or require payment now.</p><p>We will update the status in your account after checking current availability, prices and delivery. If accepted, we will provide the appropriate Wave Business payment instructions. Payment is confirmed manually by our team.</p><a href="#policies">Read payment and order policies ↗</a></section>
-    ${preorders ? `<p class="modal-footnote">Pre-order quantities are not reserved until an administrator accepts your request.</p>` : ""}
+    <section class="checkout-trust request-checkout-note"><p class="section-kicker">Shop with confidence</p><h3>${preorders ? "Your pre-order request" : "Your order request"}</h3><ul class="checkout-item-list">${itemSummary}</ul><p>Submitting sends only the products shown here to our team for review. It does not accept the order, reserve stock, or require payment now.</p><p>After review, the appropriate product-specific Wave payment instructions will appear in your account. Opening Wave never confirms payment; an administrator confirms it only after checking the actual receipt.</p><a href="#policies">Read payment and order policies ↗</a></section>
+    ${mixed ? `<p class="modal-footnote">In-stock products and pre-orders will be sent as separate requests. If one request fails, its products remain in your bag.</p>` : ""}
+    ${items.some(item => item.preorder) ? `<p class="modal-footnote">Pre-order quantities are not reserved until an administrator accepts the request.</p>` : ""}
     ${settings.deliverySettings?.instructions ? `<p class="modal-footnote">${escapeHtml(settings.deliverySettings.instructions)}</p>` : ""}
     <form id="checkout-form" data-preorder="${preorders}"><div class="form-grid">
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
@@ -692,10 +761,10 @@ function checkoutModal() {
 }
 
 function adminShell() {
-  const tabs = ["overview", "products", "inventory", "categories", "requests", "orders", "preorders", "delivery", "settings"];
+  const tabs = ["overview", "products", "inventory", "categories", "requests", "orders", "preorders", "drivers", "notifications", "delivery", "settings"];
   app.innerHTML = `<section class="admin-page"><div class="admin-header"><div><p class="section-kicker">Two Twenty / Control room</p><h1>Admin dashboard</h1></div><a href="#home" class="text-link">View storefront ↗</a></div>
     <div class="admin-config-notice">${firebaseReady ? `Signed in as ${escapeHtml(state.auth.user?.email)}. Admin data permissions are enforced by Firestore rules.` : `Firebase is not connected. Create an administrator document for your Firebase Authentication UID in <code>admins/{UID}</code> with <code>role: "admin"</code>.`}</div>
-    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab === "delivery" ? "Delivery Settings" : `${tab[0].toUpperCase()}${tab.slice(1)}`}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
+    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab === "delivery" ? "Delivery Settings" : tab === "drivers" ? "Drivers" : tab === "notifications" ? "Notifications" : `${tab[0].toUpperCase()}${tab.slice(1)}`}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
   renderAdminTab();
 }
 
@@ -794,6 +863,8 @@ function renderAdminLoading(tab) {
     requests: "order requests",
     orders: "orders",
     preorders: "pre-order requests",
+    drivers: "drivers and deliveries",
+    notifications: "announcements",
     settings: "store settings",
     delivery: "delivery settings"
   };
@@ -821,6 +892,8 @@ function renderAdminTab() {
     requests: ["orderRequests", "products"],
     orders: ["orders"],
     preorders: ["preorders"],
+    drivers: ["orders", "deliveries", "deliveryAgents"],
+    notifications: ["announcements"],
     settings: ["settings"],
     delivery: ["settings"]
   }[state.adminTab] || [];
@@ -850,9 +923,10 @@ function renderAdminTab() {
     const waveConflictCount = state.productPaymentLinks.filter(link => link.migrationStatus === "needs_review").length;
     root.innerHTML = `<div class="admin-toolbar"><h2>Product catalogue</h2><button class="button button-small" data-action="new-product">Add product</button></div>
       <div class="admin-config-notice">${unmigratedCount
-        ? `${legacyLinkCount} legacy payment link${legacyLinkCount === 1 ? "" : "s"} and ${unmigratedCount} product record${unmigratedCount === 1 ? "" : "s"} need privacy migration. Existing URLs will be copied exactly to the admin-only collection before their public fields are replaced with null.`
+        ? `${legacyLinkCount} legacy payment link${legacyLinkCount === 1 ? "" : "s"} and ${unmigratedCount} product record${unmigratedCount === 1 ? "" : "s"} need privacy migration. Download and save a complete server-read backup before migration. Each private copy is verified before its public field is cleared.`
         : "Product payment links are stored separately and readable only by administrators. Customers receive a link only in their own accepted order."}
-        ${unmigratedCount ? `<div class="form-actions"><button class="button button-small" data-action="migrate-wave-links">Secure legacy links (${unmigratedCount} products)</button></div>` : ""}
+        <div class="form-actions"><button class="button button-outline button-small" data-action="export-wave-backup">Download Wave-link backup</button>
+        ${unmigratedCount ? `<button class="button button-small" data-action="migrate-wave-links">Back up & secure legacy links (${unmigratedCount} products)</button>` : ""}</div>
         ${waveConflictCount ? `<p role="alert">${waveConflictCount} product${waveConflictCount === 1 ? " has" : "s have"} two different links. Both are now private; review each product and confirm which one to use before accepting new requests.</p>` : ""}
       </div>
       ${products.length ? adminTableProducts(products) : `<div class="empty-state"><h3>No products yet.</h3><p>Create your first real product listing here.</p><button class="button" data-action="new-product">Add product</button></div>`}`;
@@ -880,20 +954,51 @@ function renderAdminTab() {
       const customerPhone = amendments.customerPhone ?? order.customerPhone ?? order.customer?.phone ?? "";
       const address = amendments.deliveryAddress ?? order.deliveryAddress ?? order.customer?.address ?? "";
       const fulfilment = pickup ? "Pickup" : `Delivery${order.deliveryZone ? ` · ${escapeHtml(order.deliveryZone)}` : ""}<br>${escapeHtml(address)}`;
-      const items = (order.products || order.items || []).map(item => `${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}`).join("<br>");
+      const items = (order.products || order.items || []).map(item => `<span class="admin-order-item">${item.imagePath ? renderImage(imageUrl(item.imagePath), item.productName || item.name, "order-item-image") : ""}<span>${escapeHtml(item.productName || item.name)} · ${escapeHtml(item.selectedSize || item.size)}/${escapeHtml(item.selectedColor || item.color)} × ${item.quantity} @ ${money(item.productPrice ?? item.price)}</span></span>`).join("");
+      const deliveryRecord = state.adminDeliveries.find(item => item.orderId === order.id);
       const history = (order.amendmentHistory || []).map(entry => `<li>${escapeHtml(entry.createdAt || "")}: ${escapeHtml(entry.reason)} (${escapeHtml(Object.keys(entry.changes || {}).join(", "))})</li>`).join("");
       const reconciliation = order.paymentReconciliationRequired ? `<br><strong>Payment requires refund review</strong>` : "";
       const manualPaymentAction = order.paymentStatus !== "Paid" && order.status !== "Cancelled" && order.status !== "Completed"
-        ? `<br><button class="table-action" data-action="confirm-manual-payment" data-order-id="${escapeHtml(order.id)}">Confirm payment received</button>`
+        ? `<br><button class="table-action" data-action="confirm-manual-payment" data-order-id="${escapeHtml(order.id)}">Confirm payment received</button><button class="table-action" data-action="reject-manual-payment" data-order-id="${escapeHtml(order.id)}">Reject / cancel unpaid order</button>`
         : "";
       const statuses = [...new Set(["Awaiting payment", "Preparing", "Ready", "Completed", "Cancelled", ...(order.status === "Payment confirmed" ? ["Payment confirmed"] : []), order.status].filter(Boolean))];
-      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}<br><button class="table-action" data-action="amend-order" data-order-id="${escapeHtml(order.id)}">Amend customer details</button>${history ? `<details><summary>Amendment history (${order.amendmentHistory.length})</summary><ul>${history}</ul></details>` : ""}</td><td>${escapeHtml(customerName)}<br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerPhone)}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Pending")}${order.paymentInstructions ? `<br>${escapeHtml(order.paymentInstructions)}` : ""}${reconciliation}${manualPaymentAction}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${statuses.map(value => `<option value="${escapeHtml(value)}" ${order.status === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`;
+      const driverControl = order.deliveryRequired === true && order.paymentStatus === "Paid"
+        ? `<strong>${escapeHtml(deliveryRecord?.status || "Not assigned")}</strong><br><select class="select" data-driver-select="${escapeHtml(order.id)}"><option value="">Choose driver</option>${state.deliveryAgents.filter(agent => agent.active).map(agent => `<option value="${escapeHtml(agent.uid)}" ${agent.uid === deliveryRecord?.driverUid ? "selected" : ""}>${escapeHtml(agent.fullName)}</option>`).join("")}</select><button class="table-action" data-action="assign-driver" data-order-id="${escapeHtml(order.id)}">${deliveryRecord ? "Assign / reassign" : "Assign driver"}</button>`
+        : order.deliveryRequired === true ? "Available after payment is manually confirmed." : "Pickup";
+      return `<tr><td>${escapeHtml(order.orderNumber || order.orderId || order.id)}<br><button class="table-action" data-action="amend-order" data-order-id="${escapeHtml(order.id)}">Amend customer details</button>${history ? `<details><summary>Amendment history (${order.amendmentHistory.length})</summary><ul>${history}</ul></details>` : ""}</td><td>${escapeHtml(customerName)}<br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerPhone)}</td><td>${fulfilment}</td><td>${items}</td><td>${money(order.subtotal)} / ${order.deliveryFee == null ? "To be set" : money(order.deliveryFee)} / ${order.total == null ? "To be confirmed" : money(order.total)}</td><td>${escapeHtml(order.paymentMethod || "")}<br>${escapeHtml(order.paymentStatus || "Pending")}${order.paymentInstructions ? `<br>${escapeHtml(order.paymentInstructions)}` : ""}${reconciliation}${manualPaymentAction}</td><td>${escapeHtml(timestampDate(order.createdAt).toLocaleString())}</td><td><select class="select order-status" data-order-status="${escapeHtml(order.id)}">${statuses.map(value => `<option value="${escapeHtml(value)}" ${order.status === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td><td>${driverControl}</td></tr>`;
     }).join("");
-    root.innerHTML = `<div class="admin-toolbar"><h2>Accepted orders</h2></div>${orders.length ? `<div class="admin-config-notice">Orders are created only after an administrator accepts a customer request. Payment remains pending until an administrator checks Wave Business and manually confirms receipt. Product-specific links may require separate payments.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Fulfilment</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>Accepted orders will appear here.</p></div>`}`;
+    root.innerHTML = `<div class="admin-toolbar"><h2>Accepted orders</h2></div>${orders.length ? `<div class="admin-config-notice">Orders are created only after an administrator accepts a customer request. Payment remains pending until an administrator checks Wave Business and manually confirms receipt. Driver assignment is enabled only after manual payment confirmation.</div><div class="table-wrap"><table class="admin-table"><thead><tr><th>Order</th><th>Customer / contact</th><th>Fulfilment</th><th>Items</th><th>Subtotal / fee / total</th><th>Payment</th><th>Created</th><th>Status</th><th>Delivery driver</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>Accepted orders will appear here.</p></div>`}`;
     return;
   }
   if (state.adminTab === "preorders") {
     root.innerHTML = `<div class="admin-toolbar"><h2>Legacy pre-order records</h2><p class="modal-footnote">New pre-order requests use the Requests and Accepted orders tabs.</p></div>${state.preorders.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Request</th><th>Customer / contact</th><th>Product / variant</th><th>Qty</th><th>Total</th><th>Arrival</th><th>Status</th></tr></thead><tbody>${state.preorders.map(order => `<tr><td>${escapeHtml(order.requestNumber || order.id)}</td><td>${escapeHtml(order.customer?.name || "")}<br>${escapeHtml(order.customer?.email || "")}<br>${escapeHtml(order.customer?.phone || "")}<br>${order.customer?.deliveryRequired === false ? "Pickup" : `Delivery${order.customer?.deliveryZone ? ` · ${escapeHtml(order.customer.deliveryZone)}` : ""}${order.customer?.address ? `<br>${escapeHtml(order.customer.address)}` : ""}`}</td><td>${escapeHtml(order.productName)} · ${escapeHtml(order.size)} / ${escapeHtml(order.color)}</td><td>${order.quantity}</td><td>${money(order.total)}</td><td>${escapeHtml(order.expectedArrival || "Not set")}</td><td><select class="select preorder-status" data-preorder-status="${escapeHtml(order.id)}">${["Pending", "Confirmed", "Processing", "Ready for Delivery", "Delivered", "Cancelled"].map(value => `<option value="${escapeHtml(value)}" ${order.status === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No legacy pre-order records.</p></div>`}`;
+    return;
+  }
+  if (state.adminTab === "drivers") {
+    const agents = [...state.deliveryAgents].sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
+    const assignments = [...state.adminDeliveries].sort((a, b) => timestampMillis(b.assignedAt) - timestampMillis(a.assignedAt));
+    const assignmentCards = assignments.map(delivery => {
+      const products = (delivery.products || []).map(item => `${item.productName} · ${item.size}/${item.color} × ${item.quantity}`).join("\n");
+      const message = [
+        `Two Twenty delivery · ${delivery.orderReference}`,
+        `Customer: ${delivery.customerName}`,
+        `Phone: ${delivery.customerPhone}`,
+        `Products: ${products}`,
+        `Address: ${delivery.deliveryAddress}`,
+        delivery.deliveryZone ? `Area: ${delivery.deliveryZone}` : "",
+        delivery.deliveryInstructions ? `Instructions: ${delivery.deliveryInstructions}` : "",
+        "Payment has been manually confirmed; no amount is due for collection."
+      ].filter(Boolean).join("\n");
+      const digits = String(delivery.driverWhatsAppNumber || "").replace(/\D/g, "");
+      const whatsapp = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(message)}` : "";
+      return `<article class="request-admin-card"><div class="request-admin-heading"><div><p class="section-kicker">${escapeHtml(delivery.orderReference)}</p><h3>${escapeHtml(delivery.customerName)} · ${escapeHtml(delivery.status)}</h3></div><strong>${escapeHtml(delivery.driverName)}</strong></div><p>${escapeHtml(delivery.customerPhone)}<br>${escapeHtml(delivery.deliveryAddress)}${delivery.deliveryZone ? ` · ${escapeHtml(delivery.deliveryZone)}` : ""}<br>${escapeHtml(products).replace(/\n/g, "<br>")}</p>${delivery.deliveryInstructions ? `<p class="modal-footnote">Instructions: ${escapeHtml(delivery.deliveryInstructions)}</p>` : ""}${whatsapp ? `<a class="button button-outline button-small" href="${escapeHtml(whatsapp)}" target="_blank" rel="noopener noreferrer">Review WhatsApp message ↗</a>` : `<p class="modal-footnote">Driver WhatsApp number is not configured.</p>`}</article>`;
+    }).join("");
+    root.innerHTML = `<div class="admin-toolbar"><div><h2>Delivery drivers</h2><p class="modal-footnote">Drivers must register and sign in first. Add their Firebase Auth UID and contact details here; only assigned drivers can read delivery records.</p></div></div><form id="driver-form" class="settings-form"><div class="form-grid"><label class="form-field">Driver Firebase Auth UID<input class="field" name="uid" required maxlength="128"></label><label class="form-field">Driver name<input class="field" name="name" required maxlength="120"></label><label class="form-field">WhatsApp number<input class="field" name="whatsappNumber" type="tel" placeholder="+220..." required></label><label class="form-field"><span><input type="checkbox" name="active" checked> Active driver</span></label></div><div class="form-actions"><button class="button" type="submit">Save driver</button></div></form><div class="table-wrap"><table class="admin-table"><thead><tr><th>Driver</th><th>Auth UID</th><th>WhatsApp</th><th>Access</th></tr></thead><tbody>${agents.map(agent => `<tr><td>${escapeHtml(agent.fullName || "")}</td><td><code>${escapeHtml(agent.uid || agent.id)}</code></td><td>${escapeHtml(agent.whatsappNumber || "")}</td><td>${agent.active ? "Active" : "Inactive"}</td></tr>`).join("") || `<tr><td colspan="4">No driver accounts configured.</td></tr>`}</tbody></table></div><div class="admin-toolbar"><h2>Assigned deliveries</h2></div><div class="request-admin-list">${assignmentCards || `<div class="empty-state"><p>No deliveries have been assigned yet.</p></div>`}</div>`;
+    return;
+  }
+  if (state.adminTab === "notifications") {
+    const announcements = [...state.announcements].sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
+    root.innerHTML = `<div class="admin-toolbar"><div><h2>Notification management</h2><p class="modal-footnote">Publish an in-app announcement for all registered accounts, including users who sign in later. No email, SMS, or push message is sent.</p></div></div><form id="announcement-form" class="settings-form"><div class="form-grid"><label class="form-field full">Title<input class="field" name="title" maxlength="120" required></label><label class="form-field">Type<select class="select" name="type"><option value="general">General</option><option value="promotion">Promotion</option><option value="important">Important</option></select></label><label class="form-field full">Message<textarea class="textarea" name="message" maxlength="2000" required></textarea></label><label class="form-field">Action button (optional)<input class="field" name="actionLabel" maxlength="50" placeholder="Explore now"></label><label class="form-field">Destination (optional)<input class="field" name="actionUrl" maxlength="500" placeholder="#shop or https://..."></label></div><div class="notification-preview"><p class="section-kicker">Preview</p><h3 data-preview-title>Announcement title</h3><p data-preview-message>Write a message to preview it here.</p><span data-preview-action></span></div><div class="form-actions"><button class="button" type="submit">Publish to all users</button></div></form><div class="admin-toolbar"><h2>Published announcements</h2></div><div class="request-admin-list">${announcements.map(item => `<article class="request-admin-card"><div class="request-admin-heading"><h3>${escapeHtml(item.title)}</h3><span class="status-pill">${escapeHtml(item.type || "general")}</span></div><p>${escapeHtml(item.message)}</p><small>${escapeHtml(timestampDate(item.createdAt).toLocaleString())}</small></article>`).join("") || `<div class="empty-state"><p>No announcements have been published.</p></div>`}</div>`;
     return;
   }
   if (state.adminTab === "delivery") {
@@ -903,7 +1008,7 @@ function renderAdminTab() {
     root.innerHTML = `<div class="admin-toolbar"><h2>Delivery Settings</h2></div>
       <form id="delivery-settings-form" class="settings-form">
         <section class="settings-section">
-          <div class="settings-section-heading"><div><h3>Delivery WhatsApp contact</h3><p>Update this number whenever the delivery contact changes. Customers can use the current number after submitting a delivery order.</p></div></div>
+          <div class="settings-section-heading"><div><h3>Store delivery WhatsApp contact</h3><p>This is the public store contact. Assigned driver contact is shown to a customer only after the driver accepts their paid delivery.</p></div></div>
           <p class="delivery-current-number"><strong>Currently saved:</strong> ${savedNumber ? escapeHtml(savedNumber) : "No number saved yet"}</p>
           <label class="form-field">Delivery man's WhatsApp number<input class="field" name="deliveryWhatsAppNumber" type="tel" inputmode="tel" autocomplete="tel" pattern="\\+[1-9][0-9]{7,14}" maxlength="16" placeholder="International format, e.g. +..." value="${escapeHtml(savedNumber)}" required></label>
           <p class="modal-footnote">Enter an international number with a leading + and country code (E.164 format). Only administrators can save this setting.</p>
@@ -913,7 +1018,7 @@ function renderAdminTab() {
           <div class="form-grid">
             <label class="form-field">Default delivery fee (GMD, optional)<input class="field" type="number" min="0" step="0.01" name="deliveryFee" value="${delivery.deliveryFee ?? ""}"></label>
             <label class="form-field full">Delivery instructions<textarea class="textarea" name="deliveryInstructions">${escapeHtml(delivery.instructions || "")}</textarea></label>
-            <p class="form-field full modal-footnote">For this no-backend setup, administrators update delivery status after confirming with the delivery team. No delivery-agent code can update an order directly.</p>
+            <p class="form-field full modal-footnote">Drivers receive assignments in their authenticated dashboard. Payment confirmation remains admin-only.</p>
           </div>
           <div id="delivery-zone-list">${(zones.length ? zones : [{}]).map(deliveryZoneSettingsRow).join("")}</div>
           <button class="button button-outline button-small" type="button" data-action="add-delivery-zone">Add delivery location</button>
@@ -1020,13 +1125,31 @@ function openCategoryForm(category = null) {
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div><form id="category-form" data-category-id="${escapeHtml(category?.id || "")}"><label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label><label class="form-field" style="margin-top:12px">Store section<select class="select" name="section">${categorySections.map(([section, label]) => `<option value="${section}" ${(category?.section || "other") === section ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label><label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label><div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div><label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label><label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder || 0)}"></label><label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label><div class="form-actions"><button class="button">Save category</button></div></form></section></div>`;
 }
 
+function driverDashboard() {
+  if (!state.auth.user || !state.auth.isDeliveryAgent) {
+    app.innerHTML = `<section class="page-shell"><div class="empty-state"><p class="section-kicker">220 / Driver portal</p><h1>Driver access required.</h1><p>Sign in with an active driver account configured by the store administrator.</p><button class="button" data-action="account">Sign in</button></div></section>`;
+    return;
+  }
+  const cards = [...state.driverDeliveries].sort((a, b) => timestampMillis(b.assignedAt) - timestampMillis(a.assignedAt)).map(delivery => {
+    const products = (delivery.products || []).map(item => `<li>${escapeHtml(item.productName)} · ${escapeHtml(item.size)} / ${escapeHtml(item.color)} × ${item.quantity}</li>`).join("");
+    const responseActions = delivery.status === "Driver Assigned"
+      ? `<button class="button" data-action="driver-response" data-order-id="${escapeHtml(delivery.orderId)}" data-response="Driver Accepted">Accept delivery</button><button class="button button-outline" data-action="driver-response" data-order-id="${escapeHtml(delivery.orderId)}" data-response="Driver Declined">Decline</button>`
+      : "";
+    const next = delivery.status === "Driver Accepted" ? ["Preparing Order", "Out for Delivery"]
+      : delivery.status === "Preparing Order" ? ["Out for Delivery"]
+        : delivery.status === "Out for Delivery" ? ["Delivered"] : [];
+    return `<article class="driver-delivery-card"><div class="request-admin-heading"><div><p class="section-kicker">${escapeHtml(delivery.orderReference)}</p><h2>${escapeHtml(delivery.status)}</h2></div><span class="status-pill">Assigned to you</span></div><p><strong>${escapeHtml(delivery.customerName)}</strong><br>${escapeHtml(delivery.customerPhone)}<br>${escapeHtml(delivery.deliveryAddress)}${delivery.deliveryZone ? ` · ${escapeHtml(delivery.deliveryZone)}` : ""}</p><ul>${products}</ul>${delivery.deliveryInstructions ? `<p class="modal-footnote">Instructions: ${escapeHtml(delivery.deliveryInstructions)}</p>` : ""}<div class="driver-actions">${responseActions}${next.map(status => `<button class="button ${status === "Delivered" ? "button-outline" : ""}" data-action="driver-progress" data-order-id="${escapeHtml(delivery.orderId)}" data-delivery-status="${escapeHtml(status)}">${escapeHtml(status)}</button>`).join("")}</div></article>`;
+  }).join("");
+  app.innerHTML = `<section class="admin-page"><div class="admin-header"><div><p class="section-kicker">Two Twenty / Delivery</p><h1>Driver dashboard</h1></div><button class="button button-outline" data-action="account">Account</button></div><div class="admin-config-notice">Only deliveries assigned to this authenticated driver are shown. Payment status, prices, inventory and admin controls are not available here.</div><div class="driver-delivery-list">${cards || `<div class="empty-state"><h2>No delivery assignments.</h2><p>New assignments will appear here after the store confirms payment and assigns a driver.</p></div>`}</div></section>`;
+}
+
 function updateMenu() {
   const user = state.auth.user;
   const adminLink = document.querySelector("#admin-nav");
   if (adminLink) adminLink.hidden = !state.auth.isAdmin;
   const footerAdminLink = document.querySelector("#admin-footer-nav");
   if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
-  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}${unreadNotificationCount() ? ` (${unreadNotificationCount()} unread)` : ""}</a><button data-action="signout">Sign out</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isDeliveryAgent ? `<a href="#driver">Driver dashboard</a>` : ""}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
 }
 
 function route() {
@@ -1046,6 +1169,7 @@ function route() {
   else if (routeName === "preorder") preorderPage(decodeURIComponent(routeId || "").split("?")[0]);
   else if (routeName === "policies") storePoliciesPage();
   else if (routeName === "account") { app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Your Two Twenty account</h2><p>View your profile and live order updates.</p><button class="button" data-action="account">Open account</button></div></section>`; }
+  else if (routeName === "driver") state.auth.configured ? driverDashboard() : app.innerHTML = `<section class="page-shell loading-content" role="status" aria-busy="true"><div class="empty-state"><span class="loader" aria-hidden="true"></span><h2>Checking driver access</h2></div></section>`;
   else if (routeName === "admin") state.auth.isAdmin ? adminShell() : app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Admin access is protected.</h2><p>${state.auth.user ? "This signed-in account is not an authorised administrator." : "Sign in with an authorised account to continue."}</p><button class="button" data-action="${state.auth.user ? "account" : "open-signin"}">${state.auth.user ? "View account" : "Sign in"}</button></div></section>`;
   else home();
 }
@@ -1061,6 +1185,7 @@ function renderState() {
   else if (routeName.startsWith("product/")) productPage(decodeURIComponent(routeName.split("/")[1]));
   else if (routeName.startsWith("preorder/")) preorderPage(decodeURIComponent(routeName.split("/")[1]));
   else if (routeName === "policies") storePoliciesPage();
+  else if (routeName === "driver") driverDashboard();
   else if (state.route === "admin" && state.auth.isAdmin) { adminShell(); }
   updateCheckoutDelivery();
 }
@@ -1077,7 +1202,7 @@ function updateCheckoutDelivery() {
   const isPreorder = form.dataset.preorder === "true";
   const zones = deliveryZones();
   const selectedZone = zones.find(zone => zone.name === zoneSelect?.value);
-  const items = getItems();
+  const items = state.checkoutItems || [];
   const subtotal = items.reduce((sum, item) => sum + Number(productById(item.productId)?.price ?? item.price) * item.quantity, 0);
   if (deliveryFields) deliveryFields.hidden = selected !== "yes";
   if (address) address.required = selected === "yes";
@@ -1119,12 +1244,11 @@ async function submitCheckout(form) {
   const zones = deliveryZones();
   if (deliveryRequired && zones.length && !zones.some(zone => zone.name === deliveryZone)) throw new Error("Choose one of the configured delivery areas.");
   const customer = { name: String(data.get("name") || "").trim(), email: String(data.get("email") || "").trim(), phone: String(data.get("phone") || "").trim(), address: deliveryRequired ? String(data.get("address") || "").trim() : "", note: String(data.get("note") || "").trim(), deliveryRequired, deliveryZone: deliveryRequired ? deliveryZone : "" };
-  const cart = getItems();
-  if (!cart.length) throw new Error("Your bag is empty.");
+  const selectedItems = state.checkoutItems || [];
+  if (!selectedItems.length) throw new Error("Select at least one product to submit.");
   if (state.isSubmittingOrder) throw new Error("Your order is already being submitted.");
-  const ordinary = cart.filter(item => !item.preorder);
-  const preorderItems = cart.filter(item => item.preorder);
-  if (ordinary.length && preorderItems.length) throw new Error("Pre-orders and in-stock items must be submitted separately. Remove one type of item from your bag first.");
+  const ordinary = selectedItems.filter(item => !item.preorder);
+  const preorderItems = selectedItems.filter(item => item.preorder);
   for (const item of ordinary) {
     const product = productById(item.productId);
     const variant = findVariant(product, item.variantId);
@@ -1136,21 +1260,44 @@ async function submitCheckout(form) {
   }
   state.isSubmittingOrder = true;
   try {
-    const isPreorder = preorderItems.length > 0;
-    const requestId = isPreorder
-      ? state.preorderSubmissionId || (state.preorderSubmissionId = crypto.randomUUID())
-      : state.orderSubmissionId || (state.orderSubmissionId = crypto.randomUUID());
-    const submitted = await submitOrder({
-      requestId,
-      customer,
-      items: (isPreorder ? preorderItems : ordinary).map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity }))
-    }, isPreorder);
-    if (isPreorder) state.preorderSubmissionId = null;
-    else state.orderSubmissionId = null;
-    clearCart();
-    const label = isPreorder ? "Pre-order request" : "Order request";
-    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><div><p class="section-kicker">Two Twenty / ${label}</p><h2>Request received</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="email-verified-status" role="status">Status: Request submitted</p><p class="modal-footnote">Your ${isPreorder ? "pre-order " : ""}request has been recorded for review. It has not been accepted, stock has not been reserved, and payment is not due now.</p><p class="modal-footnote">The team will recheck prices, variants, stock and delivery details. If accepted, your account will show the order status and the correct Wave Business payment instructions. Payment is confirmed manually by the team.</p><p class="modal-footnote">Request reference: <code>${escapeHtml(submitted.requestId)}</code></p><div class="form-actions"><button class="button" data-action="orders">View account updates</button><button class="button button-outline" data-action="close-overlay">Continue shopping</button></div></section></div>`;
-    notify("Your request was submitted for review.", "success");
+    const groups = [
+      { kind: "order", preorder: false, items: ordinary },
+      { kind: "preorder", preorder: true, items: preorderItems }
+    ].filter(group => group.items.length);
+    const makeSubmissionId = group => {
+      const signature = group.items.map(item => `${item.productId}:${item.variantId}:${item.quantity}`).sort().join("|");
+      let hash = 2166136261;
+      for (let index = 0; index < signature.length; index += 1) hash = Math.imul(hash ^ signature.charCodeAt(index), 16777619);
+      const key = `two-twenty-request:${state.auth.user.uid}:${group.kind}:${(hash >>> 0).toString(36)}`;
+      const existing = sessionStorage.getItem(key);
+      const id = existing || crypto.randomUUID();
+      if (!existing) sessionStorage.setItem(key, id);
+      return { key, id };
+    };
+    const results = await Promise.allSettled(groups.map(async group => {
+      const submission = makeSubmissionId(group);
+      const result = await submitOrder({
+        requestId: submission.id,
+        customer,
+        items: group.items.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity }))
+      }, group.preorder);
+      sessionStorage.removeItem(submission.key);
+      return { ...result, group };
+    }));
+    const completed = results.filter(result => result.status === "fulfilled").map(result => result.value);
+    const failed = results.filter(result => result.status === "rejected");
+    if (!completed.length) throw failed[0]?.reason || new Error("The request could not be submitted.");
+    const removedKeys = completed.flatMap(({ group }) => state.checkoutSourceKeys.filter(key => {
+      const original = selectedItems.find(item => cartItemKey(item) === key);
+      return original && original.preorder === group.preorder;
+    }));
+    if (removedKeys.length) removeCartItems(removedKeys);
+    const references = completed.map(({ requestId, group }) => `<li>${group.preorder ? "Pre-order request" : "In-stock request"}: <code>${escapeHtml(requestId)}</code></li>`).join("");
+    const partialMessage = failed.length ? `<p class="store-notice" role="alert">${failed.length} request could not be submitted. Its products remain in your bag; review the error and try again.</p>` : "";
+    state.checkoutItems = null;
+    state.checkoutSourceKeys = [];
+    overlay.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="modal-title"><div><p class="section-kicker">Two Twenty / Order requests</p><h2>${failed.length ? "Some requests were received" : "Request received"}</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div><p class="email-verified-status" role="status">Status: Request submitted</p><p class="modal-footnote">Submitted requests are awaiting admin review. No payment is due and inventory has not been reserved yet. Requests for in-stock and pre-order products are reviewed separately; each accepted delivery request is priced independently.</p><ul>${references}</ul>${partialMessage}<div class="form-actions"><button class="button" data-action="orders">View account updates</button><button class="button button-outline" data-action="close-overlay">Continue shopping</button></div></section></div>`;
+    notify(failed.length ? "Some requests were submitted; remaining items are still in your bag." : "Your request was submitted for review.", failed.length ? "error" : "success");
   } finally {
     state.isSubmittingOrder = false;
   }
@@ -1162,6 +1309,14 @@ document.addEventListener("click", async event => {
   const productCard = event.target.closest("[data-product]");
   if (productCard && !action) { location.hash = productUrl(productCard.dataset.product); return; }
   if (!action) {
+    const accountTab = event.target.closest("[data-account-tab]");
+    if (accountTab) {
+      state.accountTab = accountTab.dataset.accountTab;
+      document.querySelectorAll("[data-account-tab]").forEach(button => button.classList.toggle("active", button === accountTab));
+      document.querySelectorAll("[data-account-panel]").forEach(panel => { panel.hidden = panel.dataset.accountPanel !== state.accountTab; });
+      renderCustomerNotifications();
+      return;
+    }
     const product = event.target.closest("[data-size], [data-color]");
     if (product) {
       if (product.dataset.size) state.selectedSize = product.dataset.size;
@@ -1237,22 +1392,53 @@ document.addEventListener("click", async event => {
     }
   }
   if (action === "close-overlay") {
-    if (event.target === actionElement || actionElement.classList.contains("close-button") || actionElement.matches("a")) overlay.innerHTML = "";
-    else if (event.target.classList.contains("drawer-backdrop") || event.target.classList.contains("modal-backdrop")) overlay.innerHTML = "";
+    if (event.target === actionElement || actionElement.classList.contains("close-button") || actionElement.matches("a")
+      || event.target.classList.contains("drawer-backdrop") || event.target.classList.contains("modal-backdrop")) {
+      overlay.innerHTML = "";
+      state.checkoutItems = null;
+      state.checkoutSourceKeys = [];
+      state.emailVerification.inCheckout = false;
+    }
   } else if (action === "retry-catalog") {
     window.location.reload();
   } else if (action === "retry-admin") {
     window.location.reload();
+  } else if (action === "export-wave-backup") {
+    await withLoading(actionElement, "Exporting backup…", async () => {
+      try {
+        const backup = await exportWavePaymentLinkBackup(state.auth.isAdmin);
+        const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = `two-twenty-wave-links-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        const legacyCount = backup.products.filter(product => Boolean(product.wavePaymentUrl)).length;
+        notify(`Backup download started: ${backup.products.length} products, ${legacyCount} public Wave links, ${backup.products.filter(product => product.privatePaymentLink).length} private records, and ${backup.orphanPrivatePaymentLinks.length} orphan private records.`, "success", 9000);
+      } catch (error) {
+        console.error("Wave-link backup export failed.", error);
+        notify(`Backup failed. No migration was started. ${errorMessageForUser(error)}`, "error", 8000);
+      }
+    });
   } else if (action === "migrate-wave-links") {
-    const legacyProducts = state.adminProducts.filter(product => product.needsWaveLinkMigration);
-    if (!legacyProducts.length) {
-      notify("No product records need Wave-link privacy migration.", "success");
-      return;
-    }
     await withLoading(actionElement, "Migrating links…", async () => {
       try {
-        const result = await migrateLegacyWavePaymentLinks(legacyProducts, state.auth.isAdmin);
-        notify(`Moved ${result.migrated} Wave link${result.migrated === 1 ? "" : "s"} to the admin-only collection.${result.conflicts ? ` ${result.conflicts} product${result.conflicts === 1 ? " needs" : "s need"} review; both links were preserved privately.` : ""}`, result.conflicts ? "error" : "success", 8000);
+        const backup = await exportWavePaymentLinkBackup(state.auth.isAdmin);
+        const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = `two-twenty-wave-links-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        const publicLinkCount = backup.products.filter(product => Boolean(product.wavePaymentUrl)).length;
+        const confirmed = window.confirm(
+          `A server-read backup download was started (${backup.products.length} products, ${publicLinkCount} public Wave URLs, ${backup.products.filter(product => product.privatePaymentLink).length} private link records, ${backup.orphanPrivatePaymentLinks.length} orphan private records). Save the backup file first. Continue only after confirming the file is saved.`
+        );
+        if (!confirmed) return;
+        const result = await migrateLegacyWavePaymentLinks([], state.auth.isAdmin, backup);
+        notify(`Migration complete: ${result.migrated} links copied and verified; ${result.normalized} public fields normalized; ${result.skipped} missing products skipped.${result.conflicts ? ` ${result.conflicts} conflicting links were preserved privately and marked for review.` : ""}`, result.conflicts ? "error" : "success", 9000);
       } catch (error) {
         console.error("Legacy Wave-link migration stopped. Successfully migrated products remain safe; resolve the reported issue and retry.", error);
         notify(`Migration stopped. Successfully migrated products remain safe; resolve the issue and retry. ${errorMessageForUser(error)}`, "error", 8000);
@@ -1280,7 +1466,8 @@ document.addEventListener("click", async event => {
     await withLoading(actionElement, "Connecting…", async () => {
       try {
         await loginWithGoogle();
-        overlay.innerHTML = "";
+        if (state.checkoutItems?.length) checkoutModal();
+        else overlay.innerHTML = "";
         notify("You are signed in with Google.", "success");
       } catch (error) {
         showError(error);
@@ -1289,7 +1476,15 @@ document.addEventListener("click", async event => {
   }
   else if (action === "account") { state.auth.user ? accountPage() : authModal("signin"); }
   else if (action === "cart") cartDrawer();
-  else if (action === "checkout") checkoutModal();
+  else if (action === "checkout") {
+    const items = getItems();
+    checkoutModal(items, items.map(cartItemKey));
+  }
+  else if (action === "buy-cart-item") {
+    const item = getItems().find(row => cartItemKey(row) === actionElement.dataset.cartKey);
+    if (!item) { notify("That product is no longer in your bag.", "error"); return; }
+    checkoutModal([item], [cartItemKey(item)]);
+  }
   else if (action === "signout") {
     await withLoading(actionElement, "Signing out…", async () => {
       try { await logoutCustomer(); overlay.innerHTML = ""; notify("You have signed out.", "success"); }
@@ -1317,7 +1512,61 @@ document.addEventListener("click", async event => {
     });
   } else if (action === "orders") {
     accountPage();
+    state.accountTab = "orders";
+    window.setTimeout(() => {
+      document.querySelectorAll("[data-account-tab]").forEach(button => button.classList.toggle("active", button.dataset.accountTab === "orders"));
+      document.querySelectorAll("[data-account-panel]").forEach(panel => { panel.hidden = panel.dataset.accountPanel !== "orders"; });
+    }, 0);
     window.setTimeout(() => document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }), 0);
+  }
+  else if (action === "mark-notification-read" || action === "open-notification") {
+    const announcement = actionElement.dataset.notificationSource === "announcement";
+    const destination = actionElement.dataset.destination || "";
+    const isInternal = actionElement.dataset.internal === "true" && destination.startsWith("#");
+    const external = !isInternal ? secureExternalLink(destination) : "";
+    const popup = action === "open-notification" && external ? window.open("about:blank", "_blank", "noopener,noreferrer") : null;
+    try {
+      await markNotificationRead(state.auth.user.uid, actionElement.dataset.notificationId, announcement);
+      if (action === "open-notification") {
+        overlay.innerHTML = "";
+        if (isInternal && destination === "#account") {
+          state.accountTab = "orders";
+          accountPage();
+        } else if (isInternal) location.hash = destination;
+        else if (external && popup) popup.location.href = external;
+      }
+    } catch (error) { showError(error); }
+  } else if (action === "mark-all-notifications") {
+    await withLoading(actionElement, "Marking…", async () => {
+      try {
+        await markAllNotificationsRead(state.auth.user.uid, state.customerNotifications, state.announcements, state.announcementReads);
+        notify("All notifications marked as read.", "success");
+      } catch (error) { showError(error); }
+    });
+  }
+  else if (action === "assign-driver") {
+    const select = document.querySelector(`[data-driver-select="${CSS.escape(actionElement.dataset.orderId)}"]`);
+    if (!select?.value) { notify("Choose an active driver first.", "error"); return; }
+    await withLoading(actionElement, "Assigning…", async () => {
+      try {
+        const assigned = await assignDeliveryDriver(actionElement.dataset.orderId, select.value, state.auth.isAdmin);
+        notify(`Delivery assigned to ${assigned.driverName}. Review the WhatsApp message in the Drivers tab before sending.`, "success");
+      } catch (error) { showError(error); }
+    });
+  } else if (action === "driver-response") {
+    await withLoading(actionElement, "Updating…", async () => {
+      try {
+        await respondToDelivery(actionElement.dataset.orderId, actionElement.dataset.response, state.auth.user.uid);
+        notify(`Delivery ${actionElement.dataset.response === "Driver Accepted" ? "accepted" : "declined"}.`, "success");
+      } catch (error) { showError(error); }
+    });
+  } else if (action === "driver-progress") {
+    await withLoading(actionElement, "Updating…", async () => {
+      try {
+        await updateDriverDeliveryStatus(actionElement.dataset.orderId, actionElement.dataset.deliveryStatus, state.auth.user.uid);
+        notify("Delivery progress updated.", "success");
+      } catch (error) { showError(error); }
+    });
   }
   else if (action === "confirm-manual-payment") {
     if (!confirm("Confirm only after checking the Wave Business account and matching the payment to this order. This records a manual confirmation; opening Wave alone is not proof of payment.")) return;
@@ -1325,6 +1574,16 @@ document.addEventListener("click", async event => {
       try {
         await confirmManualPayment(actionElement.dataset.orderId, state.auth.isAdmin);
         notify("Payment manually confirmed. The customer can now see the updated status.", "success");
+      } catch (error) { showError(error); }
+    });
+  }
+  else if (action === "reject-manual-payment") {
+    const note = prompt("Explain why the payment could not be confirmed. This cancels the unpaid order and restores any reserved inventory:");
+    if (note === null) return;
+    await withLoading(actionElement, "Rejecting…", async () => {
+      try {
+        await rejectManualPayment(actionElement.dataset.orderId, note, state.auth.isAdmin);
+        notify("Unconfirmed payment rejected; the unpaid order was cancelled and its inventory released.", "success");
       } catch (error) { showError(error); }
     });
   }
@@ -1416,26 +1675,27 @@ document.addEventListener("click", async event => {
     const quantity = Number(document.querySelector("#product-quantity")?.textContent || 1);
     if (!product || !variant) { notify("Select an available size and colour.", "error"); return; }
     const isPreorder = product.preorderEnabled === true;
-    if (action === "buy-now" && isPreorder) { notify("Pre-order pieces are request-only. Add the request to your bag or use the pre-order flow.", "error"); return; }
     if (isPreorder ? preorderRemaining(product) < quantity : variant.stock < quantity) { notify("That selection is no longer available.", "error"); return; }
     if (action === "preorder") {
       state.selectedQuantity = quantity;
       location.hash = `#preorder/${encodeURIComponent(product.id)}?variant=${encodeURIComponent(variant.id)}&quantity=${quantity}`;
       return;
     }
-    if (getItems().some(item => item.preorder !== isPreorder)) { notify("Submit pre-orders separately from in-stock items. Remove one type from your bag first.", "error"); return; }
+    const selectedItem = { productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: isPreorder, expectedArrival: product.expectedArrival || "" };
+    if (action === "buy-now") {
+      checkoutModal([selectedItem], []);
+      return;
+    }
     const alreadyInBag = getItems().filter(item => item.productId === product.id && item.variantId === variant.id && item.preorder === isPreorder).reduce((sum, item) => sum + item.quantity, 0);
     if (!isPreorder && alreadyInBag + quantity > variant.stock) { notify("Your bag already contains the available stock for this selection.", "error"); return; }
     if (isPreorder && alreadyInBag + quantity > preorderRemaining(product)) { notify("Your bag already contains the available pre-order quantity.", "error"); return; }
-    addToCart({ productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: isPreorder, expectedArrival: product.expectedArrival || "" });
+    addToCart(selectedItem);
     notify(isPreorder ? "Pre-order added to your bag." : `${product.name} added to your bag.`, "success");
-    if (action === "buy-now") checkoutModal();
   } else if (action === "confirm-preorder") {
     const product = findProduct(state.currentProductId);
     const variant = productChoiceVariant();
     const quantity = Number(state.selectedQuantity || 1);
     if (!product || !variant || !product.preorderEnabled || preorderRemaining(product) < quantity) { notify("This pre-order is no longer available.", "error"); return; }
-    if (getItems().some(item => !item.preorder)) { notify("Submit pre-orders separately from in-stock items. Remove one type from your bag first.", "error"); return; }
     const alreadyInBag = getItems().filter(item => item.productId === product.id && item.preorder).reduce((sum, item) => sum + item.quantity, 0);
     if (alreadyInBag + quantity > preorderRemaining(product)) { notify("Your bag already contains the available pre-order quantity.", "error"); return; }
     addToCart({ productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: true, expectedArrival: product.expectedArrival || "" });
@@ -1507,6 +1767,16 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("input", event => {
+  const announcementForm = event.target.closest("#announcement-form");
+  if (announcementForm) {
+    const data = new FormData(announcementForm);
+    const title = document.querySelector("[data-preview-title]");
+    const message = document.querySelector("[data-preview-message]");
+    const action = document.querySelector("[data-preview-action]");
+    if (title) title.textContent = String(data.get("title") || "Announcement title");
+    if (message) message.textContent = String(data.get("message") || "Write a message to preview it here.");
+    if (action) action.textContent = String(data.get("actionLabel") || "");
+  }
   if (event.target.id === "filter-search") {
     state.filters.search = event.target.value;
     const cursor = event.target.selectionStart;
@@ -1594,6 +1864,8 @@ document.addEventListener("submit", async event => {
           : form.id === "settings-form" ? "Saving settings…"
           : form.id === "delivery-settings-form" ? "Saving delivery settings…"
             : form.id === "amend-order-form" ? "Approving amendment…"
+              : form.id === "driver-form" ? "Saving driver…"
+                : form.id === "announcement-form" ? "Publishing…"
             : "Updating profile…";
   const restoreLoading = beginLoading(submitButton, loadingLabel);
   form.setAttribute("aria-busy", "true");
@@ -1608,11 +1880,13 @@ document.addEventListener("submit", async event => {
       } else if (title === "Create your account") {
         const user = await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
         state.auth = { ...state.auth, user, isAdmin: false, configured: true };
-        accountPage();
+        if (state.checkoutItems?.length) checkoutModal();
+        else accountPage();
         notify("Account created. Verify your email before placing an order.", "success", 6500);
       } else {
         await loginCustomer(data.get("email"), data.get("password"));
-        overlay.innerHTML = "";
+        if (state.checkoutItems?.length) checkoutModal();
+        else overlay.innerHTML = "";
         notify("You are signed in.", "success");
       }
     } else if (form.id === "product-form") {
@@ -1676,6 +1950,27 @@ document.addEventListener("submit", async event => {
         deliveryZones: deliveryZones.map(zone => ({ name: zone.name, fee: Number(zone.feeValue) }))
       }, state.auth.isAdmin);
       notify("Delivery settings saved.", "success");
+    } else if (form.id === "driver-form") {
+      const data = new FormData(form);
+      await saveDeliveryAgent({
+        uid: data.get("uid"),
+        name: data.get("name"),
+        whatsappNumber: data.get("whatsappNumber"),
+        active: data.has("active")
+      }, state.auth.isAdmin);
+      form.reset();
+      notify("Driver account saved. Only this UID can access its assignments.", "success");
+    } else if (form.id === "announcement-form") {
+      const data = new FormData(form);
+      await publishAnnouncement({
+        title: data.get("title"),
+        type: data.get("type"),
+        message: data.get("message"),
+        actionLabel: data.get("actionLabel"),
+        actionUrl: data.get("actionUrl")
+      }, state.auth.isAdmin);
+      form.reset();
+      notify("In-app announcement published to all registered users.", "success");
     } else if (form.id === "amend-order-form") {
       const data = new FormData(form);
       await saveOrderAmendment(form.dataset.orderId, {
@@ -1758,6 +2053,9 @@ watchAuth(authState => {
     state.stopCustomerProfile = null;
     state.stopSavedProducts?.();
     state.stopSavedProducts = null;
+    state.stopNotifications?.(); state.stopNotifications = null;
+    state.stopCustomerDeliveries?.(); state.stopCustomerDeliveries = null;
+    state.stopDriverDeliveries?.(); state.stopDriverDeliveries = null;
     state.savedProductIds = [];
     state.savedProductsReady = !nextUid;
     state.savedProductsError = "";
@@ -1765,6 +2063,9 @@ watchAuth(authState => {
     state.customerProfileReady = !nextUid;
     state.customerProfileError = "";
     state.customerOrders = []; state.customerOrderRequests = []; state.customerPreorders = [];
+    state.customerNotifications = []; state.announcements = []; state.announcementReads = [];
+    state.customerDeliveryInfo = []; state.driverDeliveries = [];
+    state.notificationsReady = !nextUid; state.notificationError = "";
     state.customerOrdersReady = !nextUid;
     state.customerOrderRequestsReady = !nextUid;
     state.customerPreordersReady = !nextUid;
@@ -1774,10 +2075,42 @@ watchAuth(authState => {
   state.auth = authState;
   if (nextUid && firebaseReady && !state.stopCustomerProfile) startCustomerProfileWatch(nextUid);
   if (nextUid && firebaseReady && !state.stopSavedProducts) startSavedProductsWatch(nextUid);
+  if (nextUid && firebaseReady && !state.stopNotifications) {
+    state.stopNotifications = watchCustomerNotifications(nextUid, values => {
+      state.customerNotifications = values.notifications;
+      state.announcements = values.announcements;
+      state.announcementReads = values.reads;
+      state.notificationsReady = true;
+      state.notificationError = "";
+      renderCustomerNotifications();
+    }, error => {
+      state.notificationsReady = true;
+      state.notificationError = errorMessageForUser(error);
+      showError(error);
+      renderCustomerNotifications();
+    });
+  }
+  if (nextUid && firebaseReady && !state.stopCustomerDeliveries) {
+    state.stopCustomerDeliveries = watchCustomerDeliveries(nextUid, deliveries => {
+      state.customerDeliveryInfo = deliveries;
+      renderCustomerOrders();
+    }, error => showError(error));
+  }
   if (nextUid && firebaseReady && !state.stopDeliveryAgent) {
     state.stopDeliveryAgent = watchDeliveryAgent(nextUid, active => {
       state.auth.isDeliveryAgent = active;
+      if (active && !state.stopDriverDeliveries) {
+        state.stopDriverDeliveries = watchDriverDeliveries(nextUid, deliveries => {
+          state.driverDeliveries = deliveries;
+          if (state.route.split("?")[0] === "driver") driverDashboard();
+        }, error => showError(error));
+      } else if (!active && state.stopDriverDeliveries) {
+        state.stopDriverDeliveries();
+        state.stopDriverDeliveries = null;
+        state.driverDeliveries = [];
+      }
       if (document.querySelector("#delivery-verification-form") || document.querySelector("#account-title")) accountPage();
+      if (state.route.split("?")[0] === "driver") route();
     }, error => {
       state.auth.isDeliveryAgent = false;
       console.error("Could not check delivery account permissions.", error);
@@ -1792,13 +2125,16 @@ watchAuth(authState => {
     state.stopAdminOrders = null; state.stopAdminPreorders = null; state.stopAdminRequests = null;
     state.stopAdminProducts = null; state.stopAdminPaymentLinks = null;
     state.stopAdminCategories?.();
+    state.stopAdminDeliveries?.(); state.stopAdminDeliveryAgents?.(); state.stopAdminAnnouncements?.();
     state.stopAdminCategories = null;
+    state.stopAdminDeliveries = null; state.stopAdminDeliveryAgents = null; state.stopAdminAnnouncements = null;
     state.orders = []; state.orderRequests = []; state.preorders = [];
     state.adminProducts = []; state.productPaymentLinks = []; state.adminCategories = [];
+    state.adminDeliveries = []; state.deliveryAgents = []; state.announcements = [];
     state.orderUnsubscribe?.(); state.preorderUnsubscribe?.();
     state.orderUnsubscribe = null; state.preorderUnsubscribe = null;
   }
-  if (state.route.split("?")[0] === "admin") route();
+  if (["admin", "driver"].includes(state.route.split("?")[0])) route();
 });
 watchCatalog({
   onProducts(products, fromCache) {
@@ -1848,7 +2184,7 @@ state.stopAdminRequests = null;
 state.stopAdminPaymentLinks = null;
 const startAdminListeners = () => {
   if (!state.auth.isAdmin || !firebaseReady || state.stopAdminOrders) return;
-  for (const name of ["products", "productPaymentLinks", "categories", "orders", "orderRequests", "preorders"]) {
+  for (const name of ["products", "productPaymentLinks", "categories", "orders", "orderRequests", "preorders", "deliveries", "deliveryAgents", "announcements"]) {
     state.adminLoads[name] = false;
     delete state.adminErrors[name];
   }
@@ -1873,6 +2209,9 @@ const startAdminListeners = () => {
   state.stopAdminOrders = watchAdminCollection("orders", receive("orders", orders => { state.orders = orders; }), fail("orders"));
   state.stopAdminRequests = watchOrderRequests(receive("orderRequests", requests => { state.orderRequests = requests; }), fail("orderRequests"));
   state.stopAdminPreorders = watchAdminCollection("preorders", receive("preorders", preorders => { state.preorders = preorders; }), fail("preorders"));
+  state.stopAdminDeliveries = watchAdminCollection("deliveries", receive("deliveries", deliveries => { state.adminDeliveries = deliveries; }), fail("deliveries"));
+  state.stopAdminDeliveryAgents = watchAdminCollection("deliveryAgents", receive("deliveryAgents", agents => { state.deliveryAgents = agents; }), fail("deliveryAgents"));
+  state.stopAdminAnnouncements = watchAdminCollection("announcements", receive("announcements", announcements => { state.announcements = announcements; }), fail("announcements"));
 };
 if (!navigator.onLine && firebaseReady && !state.catalogReady) {
   state.catalogOffline = true;

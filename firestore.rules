@@ -23,26 +23,33 @@ service cloud.firestore {
       return items is list
         && items.size() > 0
         && items.size() <= 20
-        && (items.size() < 1 || items[0] is map)
-        && (items.size() < 2 || items[1] is map)
-        && (items.size() < 3 || items[2] is map)
-        && (items.size() < 4 || items[3] is map)
-        && (items.size() < 5 || items[4] is map)
-        && (items.size() < 6 || items[5] is map)
-        && (items.size() < 7 || items[6] is map)
-        && (items.size() < 8 || items[7] is map)
-        && (items.size() < 9 || items[8] is map)
-        && (items.size() < 10 || items[9] is map)
-        && (items.size() < 11 || items[10] is map)
-        && (items.size() < 12 || items[11] is map)
-        && (items.size() < 13 || items[12] is map)
-        && (items.size() < 14 || items[13] is map)
-        && (items.size() < 15 || items[14] is map)
-        && (items.size() < 16 || items[15] is map)
-        && (items.size() < 17 || items[16] is map)
-        && (items.size() < 18 || items[17] is map)
-        && (items.size() < 19 || items[18] is map)
-        && (items.size() < 20 || items[19] is map);
+        && (items.size() < 1 || validOrderItem(items[0]))
+        && (items.size() < 2 || validOrderItem(items[1]))
+        && (items.size() < 3 || validOrderItem(items[2]))
+        && (items.size() < 4 || validOrderItem(items[3]))
+        && (items.size() < 5 || validOrderItem(items[4]))
+        && (items.size() < 6 || validOrderItem(items[5]))
+        && (items.size() < 7 || validOrderItem(items[6]))
+        && (items.size() < 8 || validOrderItem(items[7]))
+        && (items.size() < 9 || validOrderItem(items[8]))
+        && (items.size() < 10 || validOrderItem(items[9]))
+        && (items.size() < 11 || validOrderItem(items[10]))
+        && (items.size() < 12 || validOrderItem(items[11]))
+        && (items.size() < 13 || validOrderItem(items[12]))
+        && (items.size() < 14 || validOrderItem(items[13]))
+        && (items.size() < 15 || validOrderItem(items[14]))
+        && (items.size() < 16 || validOrderItem(items[15]))
+        && (items.size() < 17 || validOrderItem(items[16]))
+        && (items.size() < 18 || validOrderItem(items[17]))
+        && (items.size() < 19 || validOrderItem(items[18]))
+        && (items.size() < 20 || validOrderItem(items[19]));
+    }
+
+    function validOrderItem(item) {
+      return item is map
+        && item.quantity is int
+        && item.quantity >= 1
+        && item.quantity <= 20;
     }
 
     function validOrderRequest() {
@@ -81,6 +88,102 @@ service cloud.firestore {
         && request.resource.data.customer.deliveryZone.size() <= 120
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
+    }
+
+    function validAnnouncement() {
+      return isAdmin()
+        && request.resource.data.keys().hasAll([
+          'title', 'message', 'type', 'audience', 'actionLabel',
+          'actionUrl', 'createdBy', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'title', 'message', 'type', 'audience', 'actionLabel',
+          'actionUrl', 'createdBy', 'createdAt', 'productId',
+          'productName', 'productImage', 'productDescription'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 2000
+        && request.resource.data.type in ['general', 'promotion', 'important', 'new_product']
+        && request.resource.data.audience == 'all'
+        && request.resource.data.actionLabel is string
+        && request.resource.data.actionLabel.size() <= 50
+        && request.resource.data.actionUrl is string
+        && request.resource.data.actionUrl.size() <= 500
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function validNotificationData() {
+      return request.resource.data.keys().hasAll([
+          'type', 'title', 'message', 'readAt', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'type', 'title', 'message', 'readAt', 'createdAt',
+          'orderId', 'requestId', 'actionLabel', 'actionUrl'
+        ])
+        && request.resource.data.type in [
+          'order_submitted', 'order_accepted', 'order_status',
+          'payment_confirmed', 'payment_rejected', 'driver_assigned',
+          'driver_accepted', 'driver_declined', 'delivery_status'
+        ]
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.readAt == null
+        && request.resource.data.createdAt == request.time
+        && (!('orderId' in request.resource.data) || request.resource.data.orderId is string)
+        && (!('requestId' in request.resource.data) || request.resource.data.requestId is string)
+        && (!('actionLabel' in request.resource.data) || request.resource.data.actionLabel is string)
+        && (!('actionUrl' in request.resource.data) || request.resource.data.actionUrl is string);
+    }
+
+    function isOwnerOrderSubmissionNotification(userId) {
+      return isOwner(userId)
+        && request.resource.data.type == 'order_submitted'
+        && request.resource.data.requestId is string
+        && getAfter(/databases/$(database)/documents/orderRequests/$(request.resource.data.requestId)).data.customerUid == userId;
+    }
+
+    function isAssignedDriverNotification(userId) {
+      return signedIn()
+        && request.resource.data.orderId is string
+        && existsAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId))
+        && getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.driverUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.customerUid == userId
+        && request.resource.data.actionLabel == 'View order'
+        && request.resource.data.actionUrl == '#account'
+        && (
+          (request.resource.data.type == 'driver_accepted'
+            && getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status == 'Driver Accepted'
+            && request.resource.data.title == 'Your driver accepted'
+            && request.resource.data.message == getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.driverName
+              + ' accepted the delivery for order '
+              + getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.orderReference
+              + '.')
+          || (request.resource.data.type == 'driver_declined'
+            && getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status == 'Driver Declined'
+            && request.resource.data.title == 'Delivery update'
+            && request.resource.data.message == 'The assigned driver could not accept this delivery. The store will arrange the next step.')
+          || (request.resource.data.type == 'delivery_status'
+            && getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status
+              in ['Preparing Order', 'Out for Delivery', 'Delivered']
+            && request.resource.data.title == getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status
+            && request.resource.data.message == 'Order '
+              + getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.orderReference
+              + ': '
+              + (getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status == 'Preparing Order'
+                ? 'preparing order'
+                : getAfter(/databases/$(database)/documents/deliveries/$(request.resource.data.orderId)).data.status == 'Out for Delivery'
+                  ? 'out for delivery'
+                  : 'delivered')
+              + '.')
+        );
     }
 
     match /products/{productId} {
@@ -155,6 +258,87 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time;
         allow delete: if isOwner(userId);
       }
+
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) || isAdmin();
+        allow list: if isOwner(userId);
+        allow create: if validNotificationData()
+          && (isAdmin()
+            || isOwnerOrderSubmissionNotification(userId)
+            || isAssignedDriverNotification(userId));
+        allow update: if isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+          && request.resource.data.readAt == request.time;
+        allow delete: if false;
+      }
+
+      match /announcementReads/{announcementId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.keys().hasOnly(['announcementId', 'readAt'])
+          && request.resource.data.announcementId == announcementId
+          && request.resource.data.readAt == request.time
+          && exists(/databases/$(database)/documents/announcements/$(announcementId));
+        allow delete: if false;
+      }
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if signedIn();
+      allow create: if validAnnouncement();
+      allow update, delete: if isAdmin();
+    }
+
+    match /deliveries/{orderId} {
+      allow get, list: if isAdmin()
+        || (signedIn() && resource.data.driverUid == request.auth.uid);
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        || (signedIn()
+          && resource.data.driverUid == request.auth.uid
+          && request.resource.data.driverUid == resource.data.driverUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'respondedAt', 'updatedAt'
+          ])
+          && (
+            (resource.data.status == 'Driver Assigned'
+              && request.resource.data.status in ['Driver Accepted', 'Driver Declined'])
+            || (resource.data.status == 'Driver Accepted'
+              && request.resource.data.status in ['Preparing Order', 'Out for Delivery'])
+            || (resource.data.status == 'Preparing Order'
+              && request.resource.data.status == 'Out for Delivery')
+            || (resource.data.status == 'Out for Delivery'
+              && request.resource.data.status == 'Delivered')
+          ));
+      allow delete: if isAdmin();
+    }
+
+    match /customerDeliveryInfo/{orderId} {
+      allow get, list: if isAdmin()
+        || (signedIn() && resource.data.customerUid == request.auth.uid);
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        || (signedIn()
+          && resource.data.driverUid == request.auth.uid
+          && request.resource.data.customerUid == resource.data.customerUid
+          && request.resource.data.driverUid == resource.data.driverUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'driverWhatsAppUrl', 'updatedAt'
+          ])
+          && request.resource.data.status in [
+            'Driver Accepted', 'Driver Declined', 'Preparing Order',
+            'Out for Delivery', 'Delivered'
+          ]
+          && getAfter(/databases/$(database)/documents/deliveries/$(orderId)).data.driverUid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/deliveries/$(orderId)).data.customerUid == resource.data.customerUid
+          && getAfter(/databases/$(database)/documents/deliveries/$(orderId)).data.status == request.resource.data.status
+          && ((request.resource.data.status in [
+                'Driver Accepted', 'Preparing Order', 'Out for Delivery', 'Delivered'
+              ]
+              && request.resource.data.driverWhatsAppUrl == getAfter(/databases/$(database)/documents/deliveries/$(orderId)).data.driverWhatsAppUrl)
+            || (request.resource.data.status == 'Driver Declined'
+              && request.resource.data.driverWhatsAppUrl == '')));
+      allow delete: if isAdmin();
     }
 
     match /orderRequests/{requestId} {
@@ -193,7 +377,20 @@ service cloud.firestore {
     match /deliveryAgents/{agentId} {
       allow get: if isOwner(agentId) || isAdmin();
       allow list: if isAdmin();
-      allow create, update, delete: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          'uid', 'fullName', 'whatsappNumber', 'active', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.uid == agentId
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() > 0
+        && request.resource.data.fullName.size() <= 120
+        && request.resource.data.whatsappNumber is string
+        && request.resource.data.whatsappNumber.matches('^\\+[1-9][0-9]{7,14}$')
+        && request.resource.data.active is bool
+        && request.resource.data.updatedAt == request.time
+        && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is timestamp);
+      allow delete: if isAdmin();
     }
 
     match /waveWebhookEvents/{eventId} {
@@ -201,10 +398,6 @@ service cloud.firestore {
     }
 
     match /waveTransactions/{transactionId} {
-      allow read, write: if false;
-    }
-
-    match /deliveryVerificationAttempts/{userId} {
       allow read, write: if false;
     }
 

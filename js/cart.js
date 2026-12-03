@@ -61,6 +61,12 @@ export function removeCartItem(key) {
   persist();
 }
 
+export function removeCartItems(keys) {
+  const removed = new Set(keys);
+  items = items.filter(item => !removed.has(keyFor(item)));
+  persist();
+}
+
 export function clearCart() {
   items = [];
   persist();

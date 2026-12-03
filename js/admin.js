@@ -1,8 +1,23 @@
-import { collection, deleteDoc, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
 function requireAdmin(isAdmin) {
   if (!firebaseReady || !auth.currentUser || !isAdmin) throw new Error("Administrator access is required.");
+}
+
+function customerNotificationRef(uid, id) {
+  return doc(db, "users", uid, "notifications", id);
+}
+
+function notificationData(type, title, message, orderId, now = serverTimestamp()) {
+  return {
+    type,
+    title,
+    message,
+    ...(orderId ? { orderId, actionLabel: "View order", actionUrl: "#account" } : {}),
+    readAt: null,
+    createdAt: now
+  };
 }
 
 const repositoryImagePath = value => /^(?:\.\/)?assets\/products\/(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_-][A-Za-z0-9._/-]*\.(?:avif|gif|jpe?g|png|webp)$/i.test(String(value || ""));
@@ -70,6 +85,10 @@ export async function saveProduct(product, isAdmin) {
   }
   const productRef = product.id ? doc(db, "products", product.id) : doc(collection(db, "products"));
   const paymentLinkRef = doc(db, "productPaymentLinks", productRef.id);
+  const [previousProduct, existingAnnouncement] = await Promise.all([
+    getDoc(productRef),
+    getDoc(doc(db, "announcements", `product-${productRef.id}`))
+  ]);
   const batch = writeBatch(db);
   if (product.id) batch.set(productRef, clean, { merge: true });
   else batch.set(productRef, { ...clean, createdAt: serverTimestamp() });
@@ -98,6 +117,22 @@ export async function saveProduct(product, isAdmin) {
     } else {
       batch.delete(paymentLinkRef);
     }
+  }
+  if (clean.active && (!previousProduct.exists() || previousProduct.data().active !== true) && !existingAnnouncement.exists()) {
+    batch.set(doc(db, "announcements", `product-${productRef.id}`), {
+      title: `NEW ARRIVAL! ${clean.name}`,
+      message: `A new product has just landed at Two Twenty. Discover ${clean.name} today!`,
+      type: "new_product",
+      audience: "all",
+      actionLabel: "Shop Now",
+      actionUrl: `#product/${encodeURIComponent(productRef.id)}`,
+      productId: productRef.id,
+      productName: clean.name,
+      productImage: images[0] || "",
+      productDescription: clean.description.slice(0, 320),
+      createdBy: auth.currentUser.uid,
+      createdAt: serverTimestamp()
+    });
   }
   await batch.commit();
   return productRef.id;
@@ -224,29 +259,108 @@ export function watchAdminCollection(name, callback, onError) {
   return onSnapshot(collection(db, name), snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
-export async function migrateLegacyWavePaymentLinks(products, isAdmin) {
+export async function exportWavePaymentLinkBackup(isAdmin) {
   requireAdmin(isAdmin);
+  const [productsSnapshot, privateLinksSnapshot] = await Promise.all([
+    getDocsFromServer(collection(db, "products")),
+    getDocsFromServer(collection(db, "productPaymentLinks"))
+  ]);
+  const privateLinks = privateLinksSnapshot.docs.map(item => ({
+    id: item.id,
+    data: item.data()
+  }));
+  const privateLinkIds = new Set(privateLinks.map(item => item.id));
+  const products = productsSnapshot.docs.map(item => {
+    const data = item.data();
+    return {
+      id: item.id,
+      hasWavePaymentUrl: Object.prototype.hasOwnProperty.call(data, "wavePaymentUrl"),
+      wavePaymentUrl: Object.prototype.hasOwnProperty.call(data, "wavePaymentUrl") ? data.wavePaymentUrl : null,
+      privatePaymentLink: privateLinkIds.has(item.id)
+        ? privateLinks.find(link => link.id === item.id).data
+        : null
+    };
+  });
+  const productIds = new Set(products.map(item => item.id));
+  return {
+    formatVersion: 1,
+    exportedAt: new Date().toISOString(),
+    products,
+    orphanPrivatePaymentLinks: privateLinks.filter(item => !productIds.has(item.id))
+  };
+}
+
+function sameWaveBackup(left, right) {
+  const canonicalize = value => JSON.stringify(value, (key, item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    return Object.keys(item).sort().reduce((ordered, property) => {
+      ordered[property] = item[property];
+      return ordered;
+    }, {});
+  });
+  const leftProducts = [...left.products].sort((a, b) => a.id.localeCompare(b.id));
+  const rightProducts = [...right.products].sort((a, b) => a.id.localeCompare(b.id));
+  const leftOrphans = [...left.orphanPrivatePaymentLinks].sort((a, b) => a.id.localeCompare(b.id));
+  const rightOrphans = [...right.orphanPrivatePaymentLinks].sort((a, b) => a.id.localeCompare(b.id));
+  if (leftProducts.length !== rightProducts.length
+    || canonicalize(leftOrphans) !== canonicalize(rightOrphans)) return false;
+  const currentById = new Map(rightProducts.map(item => [item.id, item]));
+  return leftProducts.every(original => {
+    const current = currentById.get(original.id);
+    if (!current) return false;
+    if (canonicalize(original) === canonicalize(current)) return true;
+    if (!current.hasWavePaymentUrl || current.wavePaymentUrl !== null) return false;
+    const legacyUrl = wavePaymentLink(original.wavePaymentUrl);
+    const oldLink = original.privatePaymentLink;
+    const newLink = current.privatePaymentLink;
+    if (!legacyUrl) return canonicalize(oldLink) === canonicalize(newLink);
+    if (!newLink || newLink.productId !== original.id) return false;
+    const oldPrivateUrl = wavePaymentLink(oldLink?.wavePaymentUrl);
+    if (oldPrivateUrl && oldPrivateUrl !== legacyUrl) {
+      return wavePaymentLink(newLink.wavePaymentUrl) === oldPrivateUrl
+        && (newLink.preservedWavePaymentUrls || []).includes(legacyUrl)
+        && newLink.migrationStatus === "needs_review";
+    }
+    return wavePaymentLink(newLink.wavePaymentUrl) === legacyUrl
+      && ["active", "needs_review"].includes(newLink.migrationStatus);
+  });
+}
+
+export async function migrateLegacyWavePaymentLinks(products, isAdmin, backup) {
+  requireAdmin(isAdmin);
+  if (!backup || backup.formatVersion !== 1 || !Array.isArray(backup.products)
+    || !Array.isArray(backup.orphanPrivatePaymentLinks)) {
+    throw new Error("Download and confirm the complete Wave-link backup before migration.");
+  }
+  const currentBackup = await exportWavePaymentLinkBackup(isAdmin);
+  if (!sameWaveBackup(backup, currentBackup)) {
+    throw new Error("Live product or payment-link data changed after the backup. Download a fresh backup before retrying.");
+  }
   let migrated = 0;
   let normalized = 0;
   let conflicts = 0;
-  for (const product of products) {
+  let skipped = 0;
+  for (const product of backup.products) {
     const productId = String(product.id || "");
     if (!productId || productId.includes("/")) throw new Error("A product has an invalid ID; migration stopped without changing that product.");
-    const result = await runTransaction(db, async transaction => {
+    const staged = await runTransaction(db, async transaction => {
       const productRef = doc(db, "products", productId);
       const linkRef = doc(db, "productPaymentLinks", productId);
       const [productSnapshot, linkSnapshot] = await Promise.all([
         transaction.get(productRef),
         transaction.get(linkRef)
       ]);
-      if (!productSnapshot.exists()) return "missing";
+      if (!productSnapshot.exists()) return { result: "missing" };
       const productData = productSnapshot.data();
       const currentValue = productData.wavePaymentUrl;
       if (currentValue !== null && currentValue !== undefined && typeof currentValue !== "string") {
         throw new Error(`The legacy Wave link for ${productData.name || productId} is not text. It was left unchanged for manual review.`);
       }
       const legacyUrl = wavePaymentLink(currentValue);
-      const needsNormalization = currentValue !== null;
+      const needsNormalization = Object.prototype.hasOwnProperty.call(productData, "wavePaymentUrl")
+        ? currentValue !== null
+        : true;
+      let result = "unchanged";
       if (linkSnapshot.exists()) {
         const linkData = linkSnapshot.data();
         if (linkData.productId !== productId) {
@@ -264,15 +378,15 @@ export async function migrateLegacyWavePaymentLinks(products, isAdmin) {
             migrationStatus: "needs_review",
             updatedAt: serverTimestamp()
           });
-          transaction.update(productRef, { wavePaymentUrl: null, updatedAt: serverTimestamp() });
-          return "conflict";
+          result = "conflict";
         }
-        if (legacyUrl && !existingUrl) {
+        else if (legacyUrl && !existingUrl) {
           transaction.update(linkRef, {
             wavePaymentUrl: legacyUrl,
             migrationStatus: archivedUrls.length ? "needs_review" : "active",
             updatedAt: serverTimestamp()
           });
+          result = "migrated";
         }
       } else if (legacyUrl) {
         transaction.set(linkRef, {
@@ -281,21 +395,64 @@ export async function migrateLegacyWavePaymentLinks(products, isAdmin) {
           migrationStatus: "active",
           updatedAt: serverTimestamp()
         });
+        result = "migrated";
       }
-      if (needsNormalization) {
-        transaction.update(productRef, {
-          wavePaymentUrl: null,
-          updatedAt: serverTimestamp()
-        });
-        return legacyUrl ? linkSnapshot.exists() ? "reconciled" : "migrated" : "normalized";
-      }
-      return "unchanged";
+      if (needsNormalization && result === "unchanged") result = legacyUrl ? "reconciled" : "normalized";
+      return {
+        result,
+        needsNormalization,
+        expectedUrl: result === "conflict"
+          ? wavePaymentLink(linkSnapshot.data().wavePaymentUrl)
+          : legacyUrl || wavePaymentLink(linkSnapshot.data()?.wavePaymentUrl)
+      };
     });
-    if (result === "migrated") migrated += 1;
-    else if (result === "normalized") normalized += 1;
-    else if (result === "conflict") conflicts += 1;
+    if (staged.result === "missing") {
+      skipped += 1;
+      continue;
+    }
+    if (staged.expectedUrl) {
+      const verifiedLink = await getDocFromServer(doc(db, "productPaymentLinks", productId));
+      if (!verifiedLink.exists() || wavePaymentLink(verifiedLink.data().wavePaymentUrl) !== staged.expectedUrl) {
+        throw new Error(`The private Wave link for ${productId} could not be verified after copying. Its public value was left unchanged.`);
+      }
+      if (staged.result === "conflict") {
+        const preserved = verifiedLink.data().preservedWavePaymentUrls || [];
+        if (!preserved.includes(wavePaymentLink((backup.products.find(item => item.id === productId) || {}).wavePaymentUrl))) {
+          throw new Error(`The conflicting legacy Wave link for ${productId} was not verified as preserved. Its public value was left unchanged.`);
+        }
+      }
+    }
+    if (staged.needsNormalization) {
+      await runTransaction(db, async transaction => {
+        const productRef = doc(db, "products", productId);
+        const linkRef = doc(db, "productPaymentLinks", productId);
+        const [productSnapshot, linkSnapshot] = await Promise.all([
+          transaction.get(productRef),
+          transaction.get(linkRef)
+        ]);
+        if (!productSnapshot.exists()) throw new Error(`Product ${productId} disappeared before normalization.`);
+        const currentProduct = productSnapshot.data();
+        const backedUpProduct = backup.products.find(item => item.id === productId);
+        const hasCurrentUrl = Object.prototype.hasOwnProperty.call(currentProduct, "wavePaymentUrl");
+        const productUrlMatchesBackup = backedUpProduct
+          && ((hasCurrentUrl === backedUpProduct.hasWavePaymentUrl
+            && (!hasCurrentUrl || currentProduct.wavePaymentUrl === backedUpProduct.wavePaymentUrl))
+            || (!backedUpProduct.hasWavePaymentUrl && hasCurrentUrl && currentProduct.wavePaymentUrl === null));
+        if (!productUrlMatchesBackup) {
+          throw new Error(`The public Wave link for ${productId} changed during migration. Download a fresh backup before retrying.`);
+        }
+        if (staged.expectedUrl && (!linkSnapshot.exists()
+          || wavePaymentLink(linkSnapshot.data().wavePaymentUrl) !== staged.expectedUrl)) {
+          throw new Error(`The private Wave link for ${productId} changed during migration. Its public value was left unchanged.`);
+        }
+        transaction.update(productRef, { wavePaymentUrl: null, updatedAt: serverTimestamp() });
+      });
+    }
+    if (staged.result === "migrated") migrated += 1;
+    else if (staged.result === "normalized") normalized += 1;
+    else if (staged.result === "conflict") conflicts += 1;
   }
-  return { migrated, normalized, conflicts };
+  return { migrated, normalized, conflicts, skipped };
 }
 
 export function watchCustomerOrders(uid, callback, onError) {
@@ -334,6 +491,275 @@ export function watchDeliveryAgent(uid, callback, onError) {
   }, onError);
 }
 
+export function watchCustomerNotifications(uid, callback, onError) {
+  if (!firebaseReady || !uid) {
+    onError(new Error("Sign in to view notifications."));
+    return () => {};
+  }
+  const refs = [
+    collection(db, "users", uid, "notifications"),
+    collection(db, "announcements"),
+    collection(db, "users", uid, "announcementReads")
+  ];
+  const snapshots = { notifications: [], announcements: [], reads: [] };
+  const keys = ["notifications", "announcements", "reads"];
+  const stops = refs.map((ref, index) => onSnapshot(ref, snapshot => {
+    snapshots[keys[index]] = snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+    callback({ ...snapshots });
+  }, onError));
+  return () => stops.forEach(stop => stop());
+}
+
+export function watchCustomerDeliveries(uid, callback, onError) {
+  if (!firebaseReady || !uid) {
+    onError(new Error("Sign in to view delivery details."));
+    return () => {};
+  }
+  return onSnapshot(query(collection(db, "customerDeliveryInfo"), where("customerUid", "==", uid)), snapshot => {
+    callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() })));
+  }, onError);
+}
+
+export function watchDriverDeliveries(uid, callback, onError) {
+  if (!firebaseReady || !uid) {
+    onError(new Error("Sign in to view assigned deliveries."));
+    return () => {};
+  }
+  return onSnapshot(query(collection(db, "deliveries"), where("driverUid", "==", uid)), snapshot => {
+    callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() })));
+  }, onError);
+}
+
+export async function saveDeliveryAgent({ uid, name, whatsappNumber, active = true }, isAdmin) {
+  requireAdmin(isAdmin);
+  const agentId = String(uid || "").trim();
+  const fullName = String(name || "").trim();
+  const phone = String(whatsappNumber || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(agentId) || !fullName || fullName.length > 120 || !/^\+[1-9]\d{7,14}$/.test(phone)) {
+    throw new Error("Enter the driver's Firebase Auth UID, name, and WhatsApp number in international format.");
+  }
+  const ref = doc(db, "deliveryAgents", agentId);
+  const existing = await getDoc(ref);
+  await setDoc(ref, {
+    uid: agentId,
+    fullName,
+    whatsappNumber: phone,
+    active: active === true,
+    ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
+    updatedAt: serverTimestamp()
+  }, { merge: true });
+}
+
+export async function assignDeliveryDriver(orderId, driverUid, isAdmin) {
+  requireAdmin(isAdmin);
+  const orderRef = doc(db, "orders", orderId);
+  const deliveryRef = doc(db, "deliveries", orderId);
+  const customerInfoRef = doc(db, "customerDeliveryInfo", orderId);
+  const driverRef = doc(db, "deliveryAgents", String(driverUid || ""));
+  const assignmentEventId = crypto.randomUUID();
+  return runTransaction(db, async transaction => {
+    const [orderSnapshot, driverSnapshot, deliverySnapshot] = await Promise.all([
+      transaction.get(orderRef), transaction.get(driverRef), transaction.get(deliveryRef)
+    ]);
+    if (!orderSnapshot.exists()) throw new Error("Order was not found.");
+    const order = orderSnapshot.data();
+    if (order.paymentStatus !== "Paid") throw new Error("Confirm the actual Wave payment before assigning a driver.");
+    if (order.deliveryRequired !== true || order.deliveryMethod === "Pickup") throw new Error("Only delivery orders can be assigned to a driver.");
+    if (!driverSnapshot.exists() || driverSnapshot.data().active !== true) throw new Error("Choose an active, configured delivery driver.");
+    const driver = driverSnapshot.data();
+    const prior = deliverySnapshot.exists() ? deliverySnapshot.data() : {};
+    const now = serverTimestamp();
+    const phoneDigits = String(driver.whatsappNumber || "").replace(/\D/g, "");
+    transaction.set(deliveryRef, {
+      orderId,
+      orderReference: String(order.orderNumber || order.orderId || orderId),
+      customerUid: order.customerUid,
+      driverUid: driver.uid,
+      driverName: driver.fullName,
+      driverWhatsAppNumber: driver.whatsappNumber,
+      driverWhatsAppUrl: phoneDigits ? `https://wa.me/${phoneDigits}` : "",
+      customerName: String(order.customerName || order.customer?.name || ""),
+      customerPhone: String(order.customerPhone || order.customer?.phone || ""),
+      products: Array.isArray(order.products) ? order.products.map(item => ({
+        productName: String(item.productName || ""),
+        size: String(item.selectedSize || ""),
+        color: String(item.selectedColor || ""),
+        quantity: Number(item.quantity) || 0
+      })) : [],
+      deliveryAddress: String(order.deliveryAddress || order.customer?.address || ""),
+      deliveryZone: String(order.deliveryZone || ""),
+      deliveryInstructions: String(order.customer?.note || ""),
+      status: "Driver Assigned",
+      assignedBy: auth.currentUser.uid,
+      assignedAt: now,
+      updatedAt: now,
+      ...(prior.createdAt ? { createdAt: prior.createdAt } : { createdAt: now })
+    });
+    transaction.set(customerInfoRef, {
+      orderId,
+      customerUid: order.customerUid,
+      driverUid: driver.uid,
+      driverName: driver.fullName,
+      status: "Driver Assigned",
+      driverWhatsAppUrl: "",
+      updatedAt: now
+    });
+    const noticeRef = customerNotificationRef(order.customerUid, `driver-assigned-${orderId}-${assignmentEventId}`);
+    transaction.set(noticeRef, {
+      type: "driver_assigned",
+      title: "Delivery arranged",
+      message: `A delivery driver has been assigned to order ${order.orderNumber || orderId}.`,
+      orderId,
+      actionLabel: "View order",
+      actionUrl: "#account",
+      readAt: null,
+      createdAt: now
+    });
+    return { driverName: driver.fullName, driverWhatsAppNumber: driver.whatsappNumber };
+  });
+}
+
+export async function respondToDelivery(orderId, response, uid) {
+  if (!firebaseReady || !auth.currentUser || auth.currentUser.uid !== uid) throw new Error("Sign in as the assigned driver.");
+  if (!["Driver Accepted", "Driver Declined"].includes(response)) throw new Error("Choose accept or decline.");
+  const deliveryRef = doc(db, "deliveries", orderId);
+  const customerInfoRef = doc(db, "customerDeliveryInfo", orderId);
+  const eventId = crypto.randomUUID();
+  return runTransaction(db, async transaction => {
+    const deliverySnapshot = await transaction.get(deliveryRef);
+    if (!deliverySnapshot.exists()) throw new Error("This delivery assignment is no longer available.");
+    const delivery = deliverySnapshot.data();
+    if (delivery.driverUid !== uid || delivery.status !== "Driver Assigned") throw new Error("This assignment has already changed or was answered.");
+    const now = serverTimestamp();
+    transaction.update(deliveryRef, { status: response, respondedAt: now, updatedAt: now });
+    const noticeRef = customerNotificationRef(delivery.customerUid, `driver-response-${orderId}-${eventId}`);
+    if (response === "Driver Accepted") {
+      transaction.set(customerInfoRef, {
+        orderId,
+        customerUid: delivery.customerUid,
+        driverUid: uid,
+        driverName: delivery.driverName,
+        status: response,
+        driverWhatsAppUrl: delivery.driverWhatsAppUrl || "",
+        updatedAt: now
+      });
+      transaction.set(noticeRef, {
+        type: "driver_accepted",
+        title: "Your driver accepted",
+        message: `${delivery.driverName} accepted the delivery for order ${delivery.orderReference}.`,
+        orderId,
+        actionLabel: "View order",
+        actionUrl: "#account",
+        readAt: null,
+        createdAt: now
+      });
+    } else {
+      transaction.update(customerInfoRef, { status: response, driverWhatsAppUrl: "", updatedAt: now });
+      transaction.set(noticeRef, {
+        type: "driver_declined",
+        title: "Delivery update",
+        message: "The assigned driver could not accept this delivery. The store will arrange the next step.",
+        orderId,
+        actionLabel: "View order",
+        actionUrl: "#account",
+        readAt: null,
+        createdAt: now
+      });
+    }
+    return { status: response };
+  });
+}
+
+export async function updateDriverDeliveryStatus(orderId, status, uid) {
+  if (!firebaseReady || !auth.currentUser || auth.currentUser.uid !== uid) throw new Error("Sign in as the assigned driver.");
+  const labels = new Map([
+    ["Preparing Order", ["Driver Accepted"]],
+    ["Out for Delivery", ["Driver Accepted", "Preparing Order"]],
+    ["Delivered", ["Out for Delivery"]]
+  ]);
+  if (!labels.has(status)) throw new Error("Choose a valid delivery status.");
+  const deliveryRef = doc(db, "deliveries", orderId);
+  const infoRef = doc(db, "customerDeliveryInfo", orderId);
+  const eventId = crypto.randomUUID();
+  return runTransaction(db, async transaction => {
+    const deliverySnapshot = await transaction.get(deliveryRef);
+    if (!deliverySnapshot.exists()) throw new Error("Delivery was not found.");
+    const delivery = deliverySnapshot.data();
+    if (delivery.driverUid !== uid || !labels.get(status).includes(delivery.status)) throw new Error("This delivery cannot move to that status.");
+    const now = serverTimestamp();
+    transaction.update(deliveryRef, { status, updatedAt: now });
+    transaction.update(infoRef, { status, updatedAt: now });
+    const noticeRef = customerNotificationRef(delivery.customerUid, `delivery-${orderId}-${eventId}`);
+    transaction.set(noticeRef, {
+      type: "delivery_status",
+      title: status,
+      message: `Order ${delivery.orderReference}: ${status.toLowerCase()}.`,
+      orderId,
+      actionLabel: "View order",
+      actionUrl: "#account",
+      readAt: null,
+      createdAt: now
+    });
+    return { status };
+  });
+}
+
+export async function markNotificationRead(uid, notificationId, isAnnouncement = false) {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("You can only update notifications in your account.");
+  if (isAnnouncement) {
+    await setDoc(doc(db, "users", uid, "announcementReads", notificationId), {
+      announcementId: notificationId,
+      readAt: serverTimestamp()
+    }, { merge: true });
+  } else {
+    await setDoc(doc(db, "users", uid, "notifications", notificationId), { readAt: serverTimestamp() }, { merge: true });
+  }
+}
+
+export async function publishAnnouncement(announcement, isAdmin) {
+  requireAdmin(isAdmin);
+  const title = String(announcement.title || "").trim();
+  const message = String(announcement.message || "").trim();
+  const type = String(announcement.type || "general");
+  const actionLabel = String(announcement.actionLabel || "").trim();
+  const actionUrl = String(announcement.actionUrl || "").trim();
+  if (!title || title.length > 120 || !message || message.length > 2000 || !["general", "promotion", "important"].includes(type)) {
+    throw new Error("Enter a title, message, and valid notification type.");
+  }
+  if (Boolean(actionLabel) !== Boolean(actionUrl) || actionLabel.length > 50 || actionUrl.length > 500) {
+    throw new Error("Provide both a short action label and destination, or leave both blank.");
+  }
+  if (actionUrl && !actionUrl.startsWith("#") && !secureLink(actionUrl, "Notification destination")) {
+    throw new Error("Use an internal page such as #shop or a complete HTTPS destination.");
+  }
+  const ref = doc(collection(db, "announcements"));
+  await setDoc(ref, {
+    title, message, type, audience: "all", actionLabel, actionUrl,
+    createdBy: auth.currentUser.uid, createdAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export async function markAllNotificationsRead(uid, notifications, announcements, reads) {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("You can only update notifications in your account.");
+  const readIds = new Set(reads.map(item => item.announcementId || item.id));
+  const operations = [
+    ...notifications.filter(item => !item.readAt).map(notification => batch => batch.update(
+      doc(db, "users", uid, "notifications", notification.id),
+      { readAt: serverTimestamp() }
+    )),
+    ...announcements.filter(item => !readIds.has(item.id)).map(announcement => batch => batch.set(
+      doc(db, "users", uid, "announcementReads", announcement.id),
+      { announcementId: announcement.id, readAt: serverTimestamp() }
+    ))
+  ];
+  for (let offset = 0; offset < operations.length; offset += 400) {
+    const batch = writeBatch(db);
+    operations.slice(offset, offset + 400).forEach(operation => operation(batch));
+    await batch.commit();
+  }
+}
+
 export function watchCustomerPreorders(uid, callback, onError) {
   if (!firebaseReady) {
     onError(new Error("Connect Firebase to view pre-orders."));
@@ -343,15 +769,18 @@ export function watchCustomerPreorders(uid, callback, onError) {
   return onSnapshot(queryRef, snapshot => callback(snapshot.docs.map(item => ({ id: item.id, ...item.data() }))), onError);
 }
 
-export async function updateOrderStatus(orderId, status, isAdmin) {
+export async function updateOrderStatus(orderId, status, isAdmin, { paymentRejected = false, rejectionNote = "" } = {}) {
   requireAdmin(isAdmin);
   const orderRef = doc(db, "orders", orderId);
   const allowed = new Set(["Awaiting payment", "Preparing", "Ready", "Completed", "Cancelled"]);
   if (!allowed.has(status)) throw new Error("Choose a valid order status.");
+  const noticeId = `order-status-${orderId}-${status.toLowerCase().replace(/[^a-z]+/g, "-")}`;
   await runTransaction(db, async transaction => {
     const snapshot = await transaction.get(orderRef);
     if (!snapshot.exists()) throw new Error("Order was not found.");
     const order = snapshot.data();
+    const customerNoticeRef = customerNotificationRef(order.customerUid, noticeId);
+    const customerNoticeSnapshot = await transaction.get(customerNoticeRef);
     const storedStatus = String(order.status || "");
     const current = ({
       received: "Pending",
@@ -388,7 +817,14 @@ export async function updateOrderStatus(orderId, status, isAdmin) {
     if (status === "Cancelled" && order.paymentStatus === "Paid") {
       throw new Error("This order is marked paid. Resolve payment through Wave before cancelling it.");
     }
-    const updates = { status, updatedAt: serverTimestamp() };
+    const updates = {
+      status,
+      updatedAt: serverTimestamp(),
+      ...(paymentRejected ? {
+        paymentStatus: "Rejected",
+        paymentRejectionNote: String(rejectionNote || "").trim().slice(0, 500)
+      } : {})
+    };
     if (status === "Preparing" && !inventoryCommitted && order.preorderReserved !== true) {
       if (order.inventoryReleased === true) {
         throw new Error("This order's inventory was already released and cannot be reserved again.");
@@ -498,7 +934,20 @@ export async function updateOrderStatus(orderId, status, isAdmin) {
       updates.inventoryReleased = true;
     }
     transaction.update(orderRef, updates);
+    if (!customerNoticeSnapshot.exists()) {
+      transaction.set(customerNoticeRef,
+        notificationData(paymentRejected ? "payment_rejected" : "order_status",
+          paymentRejected ? "Payment not confirmed" : status,
+          paymentRejected ? String(rejectionNote || "The payment could not be confirmed.").trim() : `Order ${order.orderNumber || orderId} is now ${status}.`,
+          orderId));
+    }
   });
+}
+
+export async function rejectManualPayment(orderId, rejectionNote, isAdmin) {
+  const note = String(rejectionNote || "").trim();
+  if (!note || note.length > 500) throw new Error("Add a brief reason before rejecting a payment.");
+  await updateOrderStatus(orderId, "Cancelled", isAdmin, { paymentRejected: true, rejectionNote: note });
 }
 
 export async function confirmManualPayment(orderId, isAdmin) {
@@ -527,6 +976,8 @@ export async function confirmManualPayment(orderId, isAdmin) {
       paymentConfirmedBy: auth.currentUser.uid,
       updatedAt: serverTimestamp()
     });
+    transaction.set(customerNotificationRef(order.customerUid, `payment-confirmed-${orderId}`),
+      notificationData("payment_confirmed", "Payment confirmed", `Payment for order ${order.orderNumber || orderId} was confirmed by the Two Twenty team.`, orderId));
   });
   return { success: true, paymentStatus: "Paid" };
 }
@@ -633,7 +1084,7 @@ export async function submitOrder(order, preorder = false) {
     const quantity = Number(item.quantity);
     const product = products.get(productId);
     const variant = product?.variants?.find(entry => entry.id === variantId);
-    if (!product || product.active !== true || !variant || !Number.isInteger(quantity) || quantity < 1) {
+    if (!product || product.active !== true || !variant || !Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
       throw new Error("A product or selected size and colour is no longer available. Review your bag and try again.");
     }
     if (preorder) {
@@ -674,8 +1125,20 @@ export async function submitOrder(order, preorder = false) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
+  const batch = writeBatch(db);
+  batch.set(requestRef, request);
+  batch.set(customerNotificationRef(user.uid, `request-submitted-${requestRef.id}`), {
+    type: "order_submitted",
+    title: preorder ? "Pre-order request submitted" : "Order request submitted",
+    message: "Your request is with the Two Twenty team for review. No payment is due yet.",
+    requestId: requestRef.id,
+    actionLabel: "View request",
+    actionUrl: "#account",
+    readAt: null,
+    createdAt: serverTimestamp()
+  });
   try {
-    await setDoc(requestRef, request);
+    await batch.commit();
   } catch (error) {
     if (error.code === "permission-denied") {
       const existing = await getDoc(requestRef);
@@ -705,6 +1168,16 @@ export async function updateOrderRequestStatus(requestId, status, note, isAdmin)
       reviewedBy: auth.currentUser.uid,
       updatedAt: serverTimestamp()
     });
+    transaction.set(customerNotificationRef(request.customerUid, `request-${status.toLowerCase().replace(/\s+/g, "-")}-${requestId}`), {
+      type: "order_status",
+      title: status === "Rejected" ? "Request not accepted" : "Request under review",
+      message: cleanNote || (status === "Rejected" ? "Your request was not accepted." : "The team is reviewing your request."),
+      requestId,
+      actionLabel: "View request",
+      actionUrl: "#account",
+      readAt: null,
+      createdAt: serverTimestamp()
+    });
   });
 }
 
@@ -727,7 +1200,7 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
         || typeof item.productName !== "string" || item.productName.length > 180
         || typeof item.size !== "string" || item.size.length > 40
         || typeof item.color !== "string" || item.color.length > 60
-        || !Number.isInteger(item.quantity) || item.quantity < 1
+        || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 20
         || typeof item.quotedUnitPrice !== "number" || !Number.isFinite(item.quotedUnitPrice) || item.quotedUnitPrice < 0)) {
       throw new Error("This request has invalid items and cannot be accepted.");
     }
@@ -759,7 +1232,7 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
       if (product.wavePaymentUrl !== null) {
         throw new Error(`${product.name} still has a public legacy Wave-link field. Migrate it from the admin Products tab before accepting requests.`);
       }
-      if (!Number.isInteger(quantity) || quantity < 1) throw new Error("A requested quantity is invalid.");
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) throw new Error("A requested quantity is invalid.");
       const variant = Array.isArray(product.variants) ? product.variants.find(row => row.id === variantId) : null;
       if (!variant) throw new Error(`${product.name} no longer offers the requested size and colour. Ask the customer to submit a new request with an available variant.`);
       if (item.size !== String(variant.size || "") || item.color !== String(variant.color || "")) {
@@ -881,6 +1354,14 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
       acceptedAt: now,
       updatedAt: now
     });
+    transaction.set(customerNotificationRef(request.customerUid, `order-accepted-${orderRef.id}`),
+      notificationData(
+        "order_accepted",
+        "Order accepted — payment pending",
+        `Order ${orderNumber} was accepted. Payment remains unconfirmed until the team checks Wave Business.`,
+        orderRef.id,
+        now
+      ));
     return { orderId: orderRef.id, orderNumber };
   });
 }

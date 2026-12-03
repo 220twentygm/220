@@ -3,7 +3,7 @@ const { defineSecret } = require("firebase-functions/params");
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
-const { createHash, randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const { formatWaveAmount, validateWaveSession, verifyWaveWebhookSignature } = require("./wave");
 const { hasTrustedVerifiedEmail } = require("./auth-policy");
 
@@ -117,40 +117,9 @@ function validateE164(phone) {
   return /^\+[1-9]\d{7,14}$/.test(phone);
 }
 
-function hashDeliveryCode(code) {
-  return createHash("sha256").update(code).digest("hex");
-}
-
-function matchingDeliveryCode(expected, supplied) {
-  if (typeof expected !== "string" || typeof supplied !== "string") return false;
-  const expectedHash = Buffer.from(hashDeliveryCode(expected), "hex");
-  const suppliedHash = Buffer.from(hashDeliveryCode(supplied), "hex");
-  return timingSafeEqual(expectedHash, suppliedHash);
-}
-
 async function isAdmin(uid) {
   const admin = await db.doc(`admins/${uid}`).get();
   return admin.exists && admin.data().role === "admin";
-}
-
-function isConfiguredDeliveryAgent(uid, agentSnapshot, storeSnapshot) {
-  const deliverySettings = storeSnapshot.data()?.deliverySettings;
-  return agentSnapshot.exists
-    && agentSnapshot.data().active === true
-    && deliverySettings?.deliveryAgentEnabled === true
-    && deliverySettings.deliveryAgentUid === uid;
-}
-
-async function requireDeliveryAgent(request) {
-  const uid = await requireVerifiedUser(request);
-  const [agentSnapshot, storeSnapshot] = await Promise.all([
-    db.doc(`deliveryAgents/${uid}`).get(),
-    db.doc("settings/store").get()
-  ]);
-  if (!isConfiguredDeliveryAgent(uid, agentSnapshot, storeSnapshot)) {
-    throw new HttpsError("permission-denied", "Authorized delivery account access is required.");
-  }
-  return uid;
 }
 
 async function waveApiRequest(path, { method = "GET", body, timeoutMs = 8000 } = {}) {
@@ -387,7 +356,6 @@ exports.createOrder = onCall(async request => {
   }
   const orderRef = db.doc(`orders/${uid}_${requestId}`);
   const generatedOrderNumber = `220-${Date.now().toString(36).toUpperCase()}-${randomBytes(8).toString("hex").toUpperCase()}`;
-  const generatedDeliveryCode = randomBytes(8).toString("hex").toUpperCase();
   const result = await db.runTransaction(async transaction => {
     const existingOrder = await transaction.get(orderRef);
     if (existingOrder.exists) {
@@ -395,9 +363,6 @@ exports.createOrder = onCall(async request => {
         throw new HttpsError("already-exists", "That order submission ID has already been used.");
       }
       const existing = existingOrder.data();
-      if (!existing.deliveryVerificationCode && !existing.deliveryVerificationUsedAt) {
-        transaction.update(orderRef, { deliveryVerificationCode: generatedDeliveryCode, updatedAt: FieldValue.serverTimestamp() });
-      }
       return {
         orderId: existing.orderId,
         orderNumber: existing.orderNumber,
@@ -405,8 +370,7 @@ exports.createOrder = onCall(async request => {
         deliveryFee: existing.deliveryFee,
         total: existing.total,
         currency: existing.currency || "GMD",
-        wavePaymentUrl: existing.wavePaymentUrl || "",
-        deliveryVerificationCode: existing.deliveryVerificationCode || generatedDeliveryCode
+        wavePaymentUrl: existing.wavePaymentUrl || ""
       };
     }
     const settingsSnapshot = await transaction.get(db.doc("settings/store"));
@@ -506,8 +470,6 @@ exports.createOrder = onCall(async request => {
       paymentStatus: "Unpaid",
       ...(wavePaymentUrl ? { wavePaymentUrl } : {}),
       waveCheckoutStatus: paymentMethod === "Wave" ? "Not Started" : null,
-      deliveryVerificationCode: generatedDeliveryCode,
-      deliveryVerificationUsedAt: null,
       status: "Pending",
       currency: settings.currency || "GMD",
       inventoryCommitted: false,
@@ -521,8 +483,7 @@ exports.createOrder = onCall(async request => {
       deliveryFee,
       total: orderTotal,
       currency: settings.currency || "GMD",
-      wavePaymentUrl,
-      deliveryVerificationCode: generatedDeliveryCode
+      wavePaymentUrl
     };
   });
   return result;
@@ -950,13 +911,13 @@ exports.saveDeliverySettings = onCall(async request => {
     throw new HttpsError("invalid-argument", "Delivery agent account ID is invalid.");
   }
   if (agentEnabled && !agentUid) {
-    throw new HttpsError("invalid-argument", "Enter a Firebase Authentication UID before enabling delivery verification.");
+    throw new HttpsError("invalid-argument", "Enter a Firebase Authentication UID before enabling delivery assignment.");
   }
   if (agentEnabled) {
     try {
       const deliveryUser = await getAuth().getUser(agentUid);
       if (deliveryUser.emailVerified !== true) {
-        throw new HttpsError("failed-precondition", "Verify the delivery agent's email before enabling delivery verification.");
+        throw new HttpsError("failed-precondition", "Verify the delivery agent's email before enabling delivery assignment.");
       }
     } catch (error) {
       if (error instanceof HttpsError) throw error;
@@ -1066,66 +1027,4 @@ exports.amendOrder = onCall(async request => {
     });
   });
   return { success: true, amendmentId: amendmentRef.id };
-});
-
-exports.verifyDeliveryOrder = onCall(async request => {
-  const uid = await requireDeliveryAgent(request);
-  const orderNumber = String(request.data?.orderNumber || "").trim();
-  const code = String(request.data?.code || "").trim().toUpperCase();
-  if (!/^220-[A-Z0-9-]{8,40}$/.test(orderNumber) || !/^[A-F0-9]{16}$/.test(code)) {
-    throw new HttpsError("invalid-argument", "Enter the order number and its 16-character delivery code.");
-  }
-  const attemptsRef = db.doc(`deliveryVerificationAttempts/${uid}`);
-  const now = Date.now();
-  const attemptAllowed = await db.runTransaction(async transaction => {
-    const snapshot = await transaction.get(attemptsRef);
-    const previous = snapshot.exists ? snapshot.data() : {};
-    const windowStartedAt = Number(previous.windowStartedAt || 0);
-    const attempts = now - windowStartedAt >= 10 * 60 * 1000 ? 0 : Number(previous.attempts || 0);
-    if (attempts >= 5) return false;
-    transaction.set(attemptsRef, {
-      attempts: attempts + 1,
-      windowStartedAt: attempts === 0 ? now : windowStartedAt,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    return true;
-  });
-  if (!attemptAllowed) throw new HttpsError("resource-exhausted", "Too many verification attempts. Wait 10 minutes and try again.");
-  const matches = await db.collection("orders").where("orderNumber", "==", orderNumber).limit(2).get();
-  if (matches.size !== 1) throw new HttpsError("permission-denied", "The order number or delivery code is incorrect.");
-  const orderRef = matches.docs[0].ref;
-  const result = await db.runTransaction(async transaction => {
-    const [orderSnapshot, , agentSnapshot, storeSnapshot] = await Promise.all([
-      transaction.get(orderRef),
-      transaction.get(attemptsRef),
-      transaction.get(db.doc(`deliveryAgents/${uid}`)),
-      transaction.get(db.doc("settings/store"))
-    ]);
-    if (!isConfiguredDeliveryAgent(uid, agentSnapshot, storeSnapshot)) {
-      throw new HttpsError("permission-denied", "Authorized delivery account access is required.");
-    }
-    if (!orderSnapshot.exists) return { error: "not-found" };
-    const order = orderSnapshot.data();
-    if (!matchingDeliveryCode(order.deliveryVerificationCode, code)) {
-      return { error: "invalid-code" };
-    }
-    if (order.status !== "Ready for Delivery" || order.deliveryRequired === false || order.deliveryMethod === "Pickup") {
-      return { error: "not-ready" };
-    }
-    if (order.deliveryVerificationUsedAt) return { error: "already-verified" };
-    transaction.update(orderRef, {
-      status: "Delivered",
-      deliveryVerificationCode: FieldValue.delete(),
-      deliveryVerificationUsedAt: FieldValue.serverTimestamp(),
-      deliveredBy: uid,
-      deliveredAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    transaction.set(attemptsRef, { attempts: 0, windowStartedAt: now, updatedAt: FieldValue.serverTimestamp() });
-    return { verified: true, orderNumber: order.orderNumber };
-  });
-  if (result.verified) return result;
-  if (result.error === "not-ready") throw new HttpsError("failed-precondition", "This order is not ready for delivery verification.");
-  if (result.error === "already-verified") throw new HttpsError("failed-precondition", "This order has already been delivery-verified.");
-  throw new HttpsError("permission-denied", "The order number or delivery code is incorrect.");
 });

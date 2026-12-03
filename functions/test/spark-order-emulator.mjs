@@ -118,13 +118,13 @@ async function main() {
     wavePaymentUrl: "https://pay.wave.com/unmigrated-link",
     variants: [{ id: "s-white", size: "S", color: "White", stock: 1 }]
   });
-  const migration = await store.migrateLegacyWavePaymentLinks([
-    { id: "tee" },
-    { id: "hoodie" },
-    { id: "preorder-tee" },
-    { id: "conflict-tee" }
-  ], true);
-  assert.equal(migration.migrated, 2, "legacy links are copied into the private collection");
+  const waveBackup = await store.exportWavePaymentLinkBackup(true);
+  assert.equal(waveBackup.products.length, 5, "backup reads all public products, including products not visible in active storefront filters");
+  assert.equal(waveBackup.products.find(product => product.id === "tee").wavePaymentUrl, "https://pay.wave.com/test-link");
+  assert.equal(waveBackup.products.find(product => product.id === "conflict-tee").privatePaymentLink.wavePaymentUrl, "https://pay.wave.com/private-current-link");
+  assert.equal(waveBackup.orphanPrivatePaymentLinks.length, 0);
+  const migration = await store.migrateLegacyWavePaymentLinks([], true, waveBackup);
+  assert.equal(migration.migrated, 3, "legacy links are copied into the private collection, including hidden products");
   assert.equal(migration.normalized, 1, "products without legacy links receive the required null field");
   assert.equal(migration.conflicts, 1, "different existing and legacy links are flagged without overwriting either");
   assert.equal((await adminDb.doc("products/tee").get()).data().wavePaymentUrl, null);
@@ -134,13 +134,15 @@ async function main() {
   assert.deepEqual(preservedConflict.preservedWavePaymentUrls, ["https://pay.wave.com/legacy-conflict-link"]);
   assert.equal(preservedConflict.migrationStatus, "needs_review");
   assert.equal((await adminDb.doc("products/conflict-tee").get()).data().wavePaymentUrl, null);
-  const migrationRetry = await store.migrateLegacyWavePaymentLinks([
-    { id: "tee" },
-    { id: "hoodie" },
-    { id: "preorder-tee" },
-    { id: "conflict-tee" }
-  ], true);
-  assert.deepEqual(migrationRetry, { migrated: 0, normalized: 0, conflicts: 0 }, "rerunning migration does not duplicate or overwrite links");
+  const migrationRetry = await store.migrateLegacyWavePaymentLinks([], true, waveBackup);
+  assert.deepEqual(migrationRetry, { migrated: 0, normalized: 0, conflicts: 0, skipped: 0 }, "the original backup safely resumes after migration and does not duplicate or overwrite links");
+  await adminDb.doc("products/unmigrated-public-test").set({
+    name: "Unmigrated public link test",
+    active: true,
+    price: 50,
+    wavePaymentUrl: "https://pay.wave.com/unmigrated-public-test",
+    variants: [{ id: "s-white", size: "S", color: "White", stock: 1 }]
+  });
   const savedProductId = await store.saveProduct({
     name: "Admin-created tee",
     description: "Test product",
@@ -153,7 +155,60 @@ async function main() {
   }, true);
   assert.equal((await adminDb.doc(`products/${savedProductId}`).get()).data().wavePaymentUrl, null, "admin product saves never place a Wave URL on the public product");
   assert.equal((await adminDb.doc(`productPaymentLinks/${savedProductId}`).get()).data().wavePaymentUrl, "https://pay.wave.com/admin-created-link", "admin product saves write the exact link to the private collection");
+  const productAnnouncementId = `product-${savedProductId}`;
+  assert.equal((await adminDb.doc(`announcements/${productAnnouncementId}`).get()).data().type, "new_product", "publishing a product creates a persistent announcement");
+  await store.saveProduct({
+    id: savedProductId,
+    name: "Admin-created tee edited",
+    description: "Updated test product",
+    price: 60,
+    categoryId: "",
+    images: [],
+    variants: [{ id: "m-green", size: "M", color: "Green", stock: 3 }],
+    active: true,
+    wavePaymentUrl: "https://pay.wave.com/admin-created-link"
+  }, true);
+  assert.equal((await adminDb.doc(`announcements/${productAnnouncementId}`).get()).data().productName, "Admin-created tee", "editing a published product does not create or rewrite its announcement");
+  const draftProductId = await store.saveProduct({
+    name: "Draft-only product",
+    description: "Not published",
+    price: 30,
+    categoryId: "",
+    images: [],
+    variants: [{ id: "s-black", size: "S", color: "Black", stock: 1 }],
+    active: false
+  }, true);
+  assert.equal((await adminDb.doc(`announcements/product-${draftProductId}`).get()).exists, false, "draft products do not create announcements");
+  const globalAnnouncementId = await store.publishAnnouncement({
+    title: "Test announcement",
+    message: "A persistent in-app announcement.",
+    type: "important",
+    actionLabel: "Shop",
+    actionUrl: "#shop"
+  }, true);
+  await assert.rejects(
+    store.publishAnnouncement({ title: "Invalid", message: "Customer attempt", type: "general" }, false),
+    /Administrator access is required/,
+    "customers cannot publish global announcements"
+  );
 
+  await signOut(auth);
+  const lateCustomer = await createUserWithEmailAndPassword(auth, "late-customer@example.test", "TestPass123!");
+  const lateAnnouncements = await getDocs(collection(db, "announcements"));
+  assert.ok(lateAnnouncements.docs.some(item => item.id === globalAnnouncementId), "users who sign in later can read published announcements");
+  assert.ok(lateAnnouncements.docs.some(item => item.id === productAnnouncementId), "users who sign in later can read product announcements");
+  await store.markNotificationRead(lateCustomer.user.uid, globalAnnouncementId, true);
+  assert.equal((await getDoc(doc(db, "users", lateCustomer.user.uid, "announcementReads", globalAnnouncementId))).exists(), true, "users can save their own announcement read receipts");
+  await assert.rejects(
+    getDoc(doc(db, "users", "someone-else", "announcementReads", globalAnnouncementId)),
+    error => error.code === "permission-denied",
+    "users cannot read another user's announcement receipts"
+  );
+  await assert.rejects(
+    updateDoc(doc(db, "announcements", globalAnnouncementId), { message: "Changed by customer" }),
+    error => error.code === "permission-denied",
+    "customers cannot modify global announcements"
+  );
   await signOut(auth);
   const unverified = await createUserWithEmailAndPassword(auth, "unverified@example.test", "TestPass123!");
   await assert.rejects(
@@ -245,6 +300,11 @@ async function main() {
     items: [{ productId: "tee", variantId: "m-black", quantity: 2 }]
   });
   assert.equal(retried.requestId, submitted.requestId, "retrying the same request ID does not create another request");
+  assert.equal(
+    (await getDoc(doc(db, "users", customer.user.uid, "notifications", `request-submitted-${submitted.requestId}`))).data().type,
+    "order_submitted",
+    "submitting an order request creates a persistent customer notification"
+  );
   const conflictRequest = await store.submitOrder({
     requestId: crypto.randomUUID(),
     customer: { name: "Test customer", phone: "+2201234567", deliveryRequired: false },
@@ -256,7 +316,7 @@ async function main() {
   assert.equal("wavePaymentUrl" in requestSnapshot.data().items[0], false, "order requests do not disclose product payment links");
   assert.equal((await getDoc(doc(db, "products", "tee"))).data().wavePaymentUrl, null, "public products expose only the null link marker");
   await assert.rejects(
-    getDoc(doc(db, "products", "legacy-hidden")),
+    getDoc(doc(db, "products", "unmigrated-public-test")),
     error => error.code === "permission-denied",
     "products with an unmigrated public link are not readable by customers"
   );
@@ -266,7 +326,7 @@ async function main() {
     where("wavePaymentUrl", "==", null)
   ));
   assert.ok(publicProducts.docs.some(product => product.id === "tee"), "the active catalogue query can read normalized products");
-  assert.equal(publicProducts.docs.some(product => product.id === "legacy-hidden"), false, "the catalogue query excludes unnormalized products");
+  assert.equal(publicProducts.docs.some(product => product.id === "unmigrated-public-test"), false, "the catalogue query excludes unnormalized products");
   await assert.rejects(
     getDoc(doc(db, "productPaymentLinks", "tee")),
     error => error.code === "permission-denied",
@@ -356,6 +416,14 @@ async function main() {
     error => error.code === "permission-denied",
     "Firestore rules enforce the 20-item request limit"
   );
+  const excessiveQuantityRequest = doc(db, "orderRequests", `${customer.user.uid}_excessive-quantity`);
+  await assert.rejects(
+    setDoc(excessiveQuantityRequest, requestData(customer.user.uid, customer.user.email, {
+      items: [{ ...validLine, quantity: 21 }]
+    })),
+    error => error.code === "permission-denied",
+    "Firestore rules enforce the per-line quantity limit"
+  );
   const privilegedRequest = doc(db, "orderRequests", `${customer.user.uid}_forged-fields`);
   await assert.rejects(
     setDoc(privilegedRequest, requestData(customer.user.uid, customer.user.email, {
@@ -371,7 +439,6 @@ async function main() {
     error => error.code === "permission-denied",
     "Firestore rules reject non-map request items"
   );
-
   await signOut(auth);
   await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
   if (!auth.currentUser) throw new Error("Admin sign-in failed.");
@@ -421,6 +488,11 @@ async function main() {
   assert.equal(acceptedOrder.data().status, "Awaiting payment");
   assert.equal(acceptedOrder.data().paymentStatus, "Pending");
   assert.equal(acceptedOrder.data().products[0].wavePaymentUrl, "https://pay.wave.com/test-link");
+  assert.equal(
+    (await getDoc(doc(db, "users", customer.user.uid, "notifications", `order-accepted-${accepted.orderId}`))).data().type,
+    "order_accepted",
+    "admin acceptance creates a persistent payment-pending notification"
+  );
   assert.equal((await getDoc(doc(db, "products", "tee"))).data().variants[0].stock, 3, "acceptance decrements stock atomically");
   await assert.rejects(
     store.acceptOrderRequest(submitted.requestId, {}, true),
@@ -592,11 +664,16 @@ async function main() {
     "admin acceptance rejects request snapshots that mislabel the live variant"
   );
   const malformedQuantityRequestRef = doc(db, "orderRequests", `${customer.user.uid}_bad-quantity-${crypto.randomUUID()}`);
+  const malformedQuantityRequest = {
+    ...requestData(customer.user.uid, customer.user.email, {
+      items: [{ ...validLine, quantity: "1" }]
+    }),
+    createdAt: new Date(),
+    updatedAt: new Date()
+  };
   await signOut(auth);
   await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
-  await setDoc(malformedQuantityRequestRef, requestData(customer.user.uid, customer.user.email, {
-    items: [{ ...validLine, quantity: "1" }]
-  }));
+  await adminDb.doc(malformedQuantityRequestRef.path).set(malformedQuantityRequest);
   await signOut(auth);
   await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
   await assert.rejects(
@@ -630,6 +707,31 @@ async function main() {
     store.acceptOrderRequest(malformedRequestRef.id, {}, true),
     /invalid items/,
     "admin acceptance rejects malformed customer-supplied item entries"
+  );
+
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
+  const rejectedPaymentRequest = await store.submitOrder({
+    requestId: crypto.randomUUID(),
+    customer: { name: "Test customer", phone: "+2201234567", deliveryRequired: false },
+    items: [{ productId: "tee", variantId: "m-black", quantity: 1 }]
+  });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  const stockBeforeRejectedPayment = (await getDoc(doc(db, "products", "tee"))).data().variants[0].stock;
+  const rejectedPaymentOrder = await store.acceptOrderRequest(rejectedPaymentRequest.requestId, {
+    priceAgreement: true,
+    resolutionNote: "Customer agreed to current prices and pickup."
+  }, true);
+  await store.rejectManualPayment(rejectedPaymentOrder.orderId, "No matching payment was found.", true);
+  const rejectedOrderSnapshot = await getDoc(doc(db, "orders", rejectedPaymentOrder.orderId));
+  assert.equal(rejectedOrderSnapshot.data().paymentStatus, "Rejected", "an admin can explicitly reject an unconfirmed payment");
+  assert.equal(rejectedOrderSnapshot.data().status, "Cancelled", "payment rejection cancels the unpaid order");
+  assert.equal((await getDoc(doc(db, "products", "tee"))).data().variants[0].stock, stockBeforeRejectedPayment, "payment rejection restores reserved stock once");
+  assert.equal(
+    (await getDoc(doc(db, "users", customer.user.uid, "notifications", `order-status-${rejectedPaymentOrder.orderId}-cancelled`))).data().type,
+    "payment_rejected",
+    "payment rejection creates a persistent customer notification"
   );
 
   await signOut(auth);
@@ -676,6 +778,160 @@ async function main() {
     "cancellation does not silently lose a reservation when its product is missing"
   );
   assert.equal((await getDoc(doc(db, "preorders", "missing-product-preorder"))).data().status, "Pending");
+
+  await adminDb.doc("products/delivery-test").set({
+    name: "Delivery test product",
+    description: "Test delivery assignment",
+    active: true,
+    price: 45,
+    wavePaymentUrl: null,
+    preorderEnabled: false,
+    preorderLimit: 0,
+    preorderReserved: 0,
+    variants: [{ id: "m-black", size: "M", color: "Black", stock: 5 }]
+  });
+  await adminDb.doc("productPaymentLinks/delivery-test").set({
+    productId: "delivery-test",
+    wavePaymentUrl: "https://pay.wave.com/delivery-test",
+    migrationStatus: "active",
+    updatedAt: new Date()
+  });
+  await signOut(auth);
+  const driverOne = await createUserWithEmailAndPassword(auth, "driver-one@example.test", "TestPass123!");
+  await adminAuth.updateUser(driverOne.user.uid, { emailVerified: true });
+  await signOut(auth);
+  const driverTwo = await createUserWithEmailAndPassword(auth, "driver-two@example.test", "TestPass123!");
+  await adminAuth.updateUser(driverTwo.user.uid, { emailVerified: true });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  await store.saveDeliveryAgent({
+    uid: driverOne.user.uid,
+    name: "Driver One",
+    whatsappNumber: "+22012345678"
+  }, true);
+  await store.saveDeliveryAgent({
+    uid: driverTwo.user.uid,
+    name: "Driver Two",
+    whatsappNumber: "+22087654321"
+  }, true);
+  await assert.rejects(
+    store.saveDeliveryAgent({ uid: driverOne.user.uid, name: "Invalid", whatsappNumber: "123" }, true),
+    /international format/,
+    "driver contacts must be configured as valid international numbers"
+  );
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
+  const deliveryRequest = await store.submitOrder({
+    requestId: crypto.randomUUID(),
+    customer: {
+      name: "Test customer",
+      phone: "+2201234567",
+      address: "Test delivery address",
+      note: "Call on arrival",
+      deliveryRequired: true,
+      deliveryZone: ""
+    },
+    items: [{ productId: "delivery-test", variantId: "m-black", quantity: 1 }]
+  });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  const deliveryOrder = await store.acceptOrderRequest(deliveryRequest.requestId, {
+    priceAgreement: true,
+    resolutionNote: "Customer agreed to the delivery fee and current item price."
+  }, true);
+  await assert.rejects(
+    store.assignDeliveryDriver(deliveryOrder.orderId, driverOne.user.uid, true),
+    /Confirm the actual Wave payment/,
+    "a driver cannot be assigned before manual payment confirmation"
+  );
+  await store.confirmManualPayment(deliveryOrder.orderId, true);
+  await store.assignDeliveryDriver(deliveryOrder.orderId, driverOne.user.uid, true);
+  const assignedDeliveryRef = doc(db, "deliveries", deliveryOrder.orderId);
+  assert.equal((await getDoc(assignedDeliveryRef)).data().driverUid, driverOne.user.uid, "only the configured assigned driver is recorded");
+  await adminDb.doc("customerDeliveryInfo/other-customer-delivery").set({
+    orderId: "other-customer-delivery",
+    customerUid: otherUid,
+    driverUid: driverOne.user.uid,
+    status: "Driver Assigned",
+    driverWhatsAppUrl: ""
+  });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
+  assert.equal((await getDoc(doc(db, "customerDeliveryInfo", deliveryOrder.orderId))).data().driverWhatsAppUrl, "", "customers do not see driver contact before acceptance");
+  await assert.rejects(
+    getDoc(doc(db, "customerDeliveryInfo", "other-customer-delivery")),
+    error => error.code === "permission-denied",
+    "customers cannot read another customer's delivery details"
+  );
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "driver-one@example.test", "TestPass123!");
+  assert.equal((await getDoc(doc(db, "deliveryAgents", driverOne.user.uid))).data().active, true, "drivers can read their own configured profile");
+  await assert.rejects(
+    getDoc(doc(db, "deliveryAgents", driverTwo.user.uid)),
+    error => error.code === "permission-denied",
+    "drivers cannot read another driver's private profile"
+  );
+  const driverOneAssignments = await getDocs(query(collection(db, "deliveries"), where("driverUid", "==", driverOne.user.uid)));
+  assert.ok(driverOneAssignments.docs.some(item => item.id === deliveryOrder.orderId), "the assigned driver can query their deliveries");
+  await assert.rejects(
+    getDocs(query(collection(db, "deliveries"), where("driverUid", "==", driverTwo.user.uid))),
+    error => error.code === "permission-denied",
+    "drivers cannot query another driver's assignments"
+  );
+  await assert.rejects(
+    getDoc(doc(db, "orders", deliveryOrder.orderId)),
+    error => error.code === "permission-denied",
+    "drivers cannot read canonical orders or payment status"
+  );
+  await assert.rejects(
+    updateDoc(assignedDeliveryRef, { driverUid: driverOne.user.uid, status: "Delivered" }),
+    error => error.code === "permission-denied",
+    "drivers cannot skip delivery states or change assignment data"
+  );
+  await store.respondToDelivery(deliveryOrder.orderId, "Driver Declined", driverOne.user.uid);
+  await assert.rejects(
+    getDoc(doc(db, "customerDeliveryInfo", deliveryOrder.orderId)),
+    error => error.code === "permission-denied",
+    "drivers cannot read customer-facing delivery records"
+  );
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  await store.assignDeliveryDriver(deliveryOrder.orderId, driverTwo.user.uid, true);
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "driver-two@example.test", "TestPass123!");
+  await store.respondToDelivery(deliveryOrder.orderId, "Driver Accepted", driverTwo.user.uid);
+  await assert.rejects(
+    setDoc(doc(db, "users", customer.user.uid, "notifications", "driver-forged-notice"), {
+      type: "driver_accepted",
+      title: "Payment issue",
+      message: "Open this external payment page.",
+      orderId: deliveryOrder.orderId,
+      actionLabel: "Verify payment",
+      actionUrl: "https://example.test/collect",
+      readAt: null,
+      createdAt: serverTimestamp()
+    }),
+    error => error.code === "permission-denied",
+    "drivers cannot create arbitrary customer-facing notification text or destinations"
+  );
+  await store.updateDriverDeliveryStatus(deliveryOrder.orderId, "Preparing Order", driverTwo.user.uid);
+  await store.updateDriverDeliveryStatus(deliveryOrder.orderId, "Out for Delivery", driverTwo.user.uid);
+  await store.updateDriverDeliveryStatus(deliveryOrder.orderId, "Delivered", driverTwo.user.uid);
+  await assert.rejects(
+    updateDoc(doc(db, "products", "delivery-test"), { price: 1 }),
+    error => error.code === "permission-denied",
+    "drivers cannot change product prices or inventory"
+  );
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
+  const customerDeliveryInfo = await getDoc(doc(db, "customerDeliveryInfo", deliveryOrder.orderId));
+  assert.equal(customerDeliveryInfo.data().status, "Delivered", "customers can view the delivery progress");
+  assert.equal(customerDeliveryInfo.data().driverWhatsAppUrl, "https://wa.me/22087654321", "driver WhatsApp contact becomes visible only after acceptance");
+  const customerNotifications = await getDocs(collection(db, "users", customer.user.uid, "notifications"));
+  assert.ok(customerNotifications.docs.some(item => item.data().type === "driver_declined"), "driver declines create persistent customer notifications");
+  assert.ok(customerNotifications.docs.some(item => item.data().type === "driver_accepted"), "driver acceptance creates persistent customer notifications");
+  assert.ok(customerNotifications.docs.some(item => item.data().type === "delivery_status"), "delivery progress creates persistent customer notifications");
+  assert.ok(customerNotifications.docs.some(item => item.data().type === "payment_confirmed"), "manual payment confirmation creates persistent customer notifications");
 
   await signOut(auth);
   await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
