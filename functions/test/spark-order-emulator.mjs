@@ -217,6 +217,11 @@ async function main() {
     "unverified email/password users cannot submit requests"
   );
   await assert.rejects(
+    getDoc(doc(db, "productPaymentLinks", "tee")),
+    error => error.code === "permission-denied",
+    "unverified customers cannot read product payment links"
+  );
+  await assert.rejects(
     setDoc(doc(db, "orders", "forged-order"), { customerUid: unverified.user.uid, paymentStatus: "Paid" }),
     error => error.code === "permission-denied",
     "customers cannot create canonical orders"
@@ -327,10 +332,14 @@ async function main() {
   ));
   assert.ok(publicProducts.docs.some(product => product.id === "tee"), "the active catalogue query can read normalized products");
   assert.equal(publicProducts.docs.some(product => product.id === "unmigrated-public-test"), false, "the catalogue query excludes unnormalized products");
+  assert.equal((await getDoc(doc(db, "productPaymentLinks", "tee"))).data().wavePaymentUrl, "https://pay.wave.com/test-link", "verified customers can read a known product link for direct checkout");
+  const pickupPaymentLinks = await store.getCheckoutPaymentLinks(["tee"], "", customer.user.uid);
+  assert.equal(pickupPaymentLinks.products.tee, "https://pay.wave.com/test-link", "pickup checkout retrieves the configured product link without a delivery link");
+  assert.equal(pickupPaymentLinks.delivery, "");
   await assert.rejects(
-    getDoc(doc(db, "productPaymentLinks", "tee")),
+    getDocs(collection(db, "productPaymentLinks")),
     error => error.code === "permission-denied",
-    "customers cannot read product-specific payment links before acceptance"
+    "customers cannot list product payment links"
   );
   await assert.rejects(
     setDoc(doc(db, "productPaymentLinks", "forged-link"), {
@@ -923,6 +932,59 @@ async function main() {
     "drivers cannot change product prices or inventory"
   );
   await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  await store.saveDeliverySettings({
+    deliveryWhatsAppNumber: "+22012345678",
+    deliveryFee: "",
+    deliveryInstructions: "Call on arrival",
+    deliveryZones: [{
+      id: "test-location",
+      name: "Banjul",
+      fee: 25,
+      wavePaymentUrl: "https://pay.wave.com/delivery-fee"
+    }]
+  }, true);
+  const savedDeliverySettings = (await adminDb.doc("settings/store").get()).data().deliverySettings;
+  assert.deepEqual(savedDeliverySettings.zones, [{ id: "test-location", name: "Banjul", fee: 25 }], "delivery location names and fees are stored without exposing Wave URLs");
+  assert.equal((await adminDb.doc("deliveryPaymentLinks/test-location").get()).data().wavePaymentUrl, "https://pay.wave.com/delivery-fee", "delivery Wave links are stored separately from public settings");
+  await store.archiveOrder(deliveryOrder.orderId, true, true);
+  assert.ok((await adminDb.doc(`orders/${deliveryOrder.orderId}`).get()).data().archivedAt, "admins can archive orders without deleting them");
+  await store.archiveOrder(deliveryOrder.orderId, false, true);
+  assert.equal("archivedAt" in (await adminDb.doc(`orders/${deliveryOrder.orderId}`).get()).data(), false, "admins can restore archived orders");
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
+  const directCheckoutLinks = await store.getCheckoutPaymentLinks(["delivery-test"], "test-location", customer.user.uid);
+  assert.equal(directCheckoutLinks.products["delivery-test"], "https://pay.wave.com/delivery-test");
+  assert.equal(directCheckoutLinks.delivery, "https://pay.wave.com/delivery-fee", "verified customers can retrieve the configured delivery link for checkout");
+  await assert.rejects(
+    getDocs(collection(db, "deliveryPaymentLinks")),
+    error => error.code === "permission-denied",
+    "customers cannot list delivery payment links"
+  );
+  const locationRequest = await store.submitOrder({
+    requestId: crypto.randomUUID(),
+    customer: {
+      name: "Test customer",
+      phone: "+2201234567",
+      address: "Specific Banjul address",
+      note: "",
+      deliveryRequired: true,
+      deliveryZone: "Banjul",
+      deliveryZoneId: "test-location"
+    },
+    paymentMethod: "Wave",
+    items: [{ productId: "delivery-test", variantId: "m-black", quantity: 2 }]
+  });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, "admin@example.test", "TestPass123!");
+  const locationOrder = await store.acceptOrderRequest(locationRequest.requestId, {
+    priceAgreement: true,
+    resolutionNote: "Customer agreed to the current item price and Banjul delivery fee."
+  }, true);
+  const savedLocationOrder = (await adminDb.doc(`orders/${locationOrder.orderId}`).get()).data();
+  assert.equal(savedLocationOrder.total, 115, "order acceptance recalculates two product units plus the configured delivery fee");
+  assert.equal(savedLocationOrder.deliveryPaymentUrl, "https://pay.wave.com/delivery-fee", "accepted orders retain the separate delivery payment link");
+  await signOut(auth);
   await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
   const customerDeliveryInfo = await getDoc(doc(db, "customerDeliveryInfo", deliveryOrder.orderId));
   assert.equal(customerDeliveryInfo.data().status, "Delivered", "customers can view the delivery progress");
@@ -937,11 +999,9 @@ async function main() {
   await signInWithEmailAndPassword(auth, "customer@example.test", "TestPass123!");
   const customerAcceptedOrder = await getDoc(acceptedOrderRef);
   assert.equal(customerAcceptedOrder.data().products[0].wavePaymentUrl, "https://pay.wave.com/test-link", "customers can read the exact Wave link copied into their accepted order");
-  await assert.rejects(
-    getDoc(doc(db, "productPaymentLinks", "tee")),
-    error => error.code === "permission-denied",
-    "accepted customers still cannot read the admin-only product link collection"
-  );
+  assert.equal((await getDoc(doc(db, "productPaymentLinks", "tee"))).data().wavePaymentUrl, "https://pay.wave.com/test-link", "verified customers can continue to read known product links");
+  assert.equal((await getDoc(doc(db, "deliveryPaymentLinks", "test-location"))).data().wavePaymentUrl, "https://pay.wave.com/delivery-fee", "verified customers can read the selected delivery link");
+  assert.equal((await getDoc(doc(db, "orders", locationOrder.orderId))).data().total, 115, "customers can follow the accepted delivery order and total");
   const orderQuery = await getDocs(query(collection(db, "orders"), where("customerUid", "==", customer.user.uid)));
   assert.ok(orderQuery.size >= 2, "customer order history can read accepted orders");
   await assert.rejects(

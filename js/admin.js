@@ -1,4 +1,4 @@
-import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 
 function requireAdmin(isAdmin) {
@@ -152,7 +152,10 @@ export async function saveCategory(category, isAdmin) {
   if (!name) throw new Error("Enter a category name.");
   const image = String(category.image || "").trim();
   if (image && !repositoryImagePath(image)) throw new Error("Use a repository image path such as assets/products/category.jpg.");
-  const sections = new Set(["women-clothing", "women-accessories", "women-footwear", "other"]);
+  const sections = new Set([
+    "men-clothing", "unisex-clothing", "women-clothing",
+    "women-accessories", "women-footwear", "other"
+  ]);
   const section = sections.has(category.section) ? category.section : "other";
   const id = category.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
   const snapshot = await getDoc(doc(db, "categories", id));
@@ -175,12 +178,17 @@ export async function saveDeliverySettings(settings, isAdmin) {
     throw new Error("Enter the delivery WhatsApp number in international E.164 format, starting with + and a country code.");
   }
   const zones = (Array.isArray(settings.deliveryZones) ? settings.deliveryZones : []).map(zone => ({
+    id: String(zone.id || crypto.randomUUID()),
     name: String(zone.name || "").trim(),
-    fee: Number(zone.fee)
+    fee: Number(zone.fee),
+    wavePaymentUrl: secureLink(zone.wavePaymentUrl, "Delivery Wave payment")
   }));
-  if (zones.some(zone => !zone.name || zone.name.length > 120 || !Number.isFinite(zone.fee) || zone.fee < 0)) {
-    throw new Error("Every delivery area needs a name of 120 characters or fewer and a valid non-negative fee.");
+  if (zones.some(zone => !/^[A-Za-z0-9_-]{1,128}$/.test(zone.id)
+    || !zone.name || zone.name.length > 120 || !Number.isFinite(zone.fee) || zone.fee < 0
+    || !zone.wavePaymentUrl)) {
+    throw new Error("Every delivery location needs a valid ID, name, non-negative fee, and HTTPS Wave link.");
   }
+  if (new Set(zones.map(zone => zone.id)).size !== zones.length) throw new Error("Delivery location IDs must be unique.");
   if (new Set(zones.map(zone => zone.name.toLowerCase())).size !== zones.length) {
     throw new Error("Each delivery area must have a unique name.");
   }
@@ -188,15 +196,68 @@ export async function saveDeliverySettings(settings, isAdmin) {
   if (deliveryFee !== null && (!Number.isFinite(deliveryFee) || deliveryFee < 0)) {
     throw new Error("Enter a non-negative default delivery fee or leave the field empty.");
   }
-  await setDoc(doc(db, "settings", "store"), {
+  const existingLinks = await getDocsFromServer(collection(db, "deliveryPaymentLinks"));
+  const wantedIds = new Set(zones.map(zone => zone.id));
+  const batch = writeBatch(db);
+  batch.set(doc(db, "settings", "store"), {
     deliverySettings: {
       deliveryWhatsAppNumber: phone,
       deliveryFee,
       instructions: String(settings.deliveryInstructions || "").trim(),
-      zones
+      zones: zones.map(({ id, name, fee }) => ({ id, name, fee }))
     },
     updatedAt: serverTimestamp()
   }, { merge: true });
+  for (const zone of zones) {
+    batch.set(doc(db, "deliveryPaymentLinks", zone.id), {
+      locationId: zone.id,
+      wavePaymentUrl: zone.wavePaymentUrl,
+      updatedAt: serverTimestamp()
+    });
+  }
+  for (const link of existingLinks.docs) {
+    if (!wantedIds.has(link.id)) batch.delete(link.ref);
+  }
+  await batch.commit();
+}
+
+export async function getCheckoutPaymentLinks(productIds, locationId, uid) {
+  if (!firebaseReady || !auth.currentUser || auth.currentUser.uid !== uid || auth.currentUser.emailVerified !== true) {
+    throw new Error("Sign in with a verified account before retrieving Wave payment links.");
+  }
+  const ids = [...new Set(productIds.map(String))];
+  if (!ids.length || ids.some(id => !id || id.includes("/"))) throw new Error("A product payment link could not be identified.");
+  const snapshots = await Promise.all(ids.map(id => getDoc(doc(db, "productPaymentLinks", id))));
+  const products = {};
+  snapshots.forEach((snapshot, index) => {
+    const url = snapshot.exists() ? wavePaymentLink(snapshot.data().wavePaymentUrl) : "";
+    if (!url || snapshot.data().migrationStatus === "needs_review") {
+      throw new Error(`A clear Wave payment link is not configured for ${ids[index]}. Submit an order request instead.`);
+    }
+    products[ids[index]] = url;
+  });
+  let delivery = "";
+  if (locationId) {
+    if (String(locationId).includes("/")) throw new Error("The selected delivery location is invalid.");
+    const snapshot = await getDoc(doc(db, "deliveryPaymentLinks", String(locationId)));
+    delivery = snapshot.exists() ? wavePaymentLink(snapshot.data().wavePaymentUrl) : "";
+    if (!delivery) throw new Error("A Wave payment link is not configured for that delivery location. Submit an order request instead.");
+  }
+  return { products, delivery };
+}
+
+export async function archiveOrder(orderId, archived, isAdmin) {
+  requireAdmin(isAdmin);
+  const ref = doc(db, "orders", orderId);
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error("Order was not found.");
+    transaction.update(ref, {
+      archivedAt: archived ? serverTimestamp() : deleteField(),
+      archivedBy: archived ? auth.currentUser.uid : deleteField(),
+      updatedAt: serverTimestamp()
+    });
+  });
 }
 
 export async function removeCategory(categoryId, isAdmin) {
@@ -1117,9 +1178,11 @@ export async function submitOrder(order, preorder = false) {
       address: String(customer.address || "").trim(),
       note: String(customer.note || "").trim(),
       deliveryRequired: customer.deliveryRequired === true,
-      deliveryZone: String(customer.deliveryZone || "").trim()
+      deliveryZone: String(customer.deliveryZone || "").trim(),
+      deliveryZoneId: String(customer.deliveryZoneId || "").trim()
     },
     kind: preorder ? "preorder" : "order",
+    requestedPaymentMethod: order.paymentMethod === "Wave" ? "Wave" : "Order request",
     items,
     status: "Request submitted",
     createdAt: serverTimestamp(),
@@ -1280,15 +1343,27 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
     }
     const customer = request.customer || {};
     let deliveryFee = 0;
+    let deliveryPaymentUrl = "";
     if (customer.deliveryRequired === true) {
       const delivery = settings.deliverySettings || {};
       const zones = Array.isArray(delivery.zones) ? delivery.zones : [];
       if (zones.length) {
-        const zone = zones.find(item => String(item.name || "").trim().toLowerCase() === String(customer.deliveryZone || "").trim().toLowerCase());
+        const zone = zones.find(item => customer.deliveryZoneId
+          ? item.id === customer.deliveryZoneId
+          : String(item.name || "").trim().toLowerCase() === String(customer.deliveryZone || "").trim().toLowerCase());
         if (!zone || !Number.isFinite(Number(zone.fee)) || Number(zone.fee) < 0) {
           throw new Error("The selected delivery area or fee is no longer valid. Resolve it before accepting.");
         }
         deliveryFee = Number(zone.fee);
+        if (zone.id) {
+          const deliveryPaymentSnapshot = await transaction.get(doc(db, "deliveryPaymentLinks", String(zone.id)));
+          deliveryPaymentUrl = deliveryPaymentSnapshot.exists()
+            ? wavePaymentLink(deliveryPaymentSnapshot.data().wavePaymentUrl)
+            : "";
+          if (!deliveryPaymentUrl && request.requestedPaymentMethod === "Wave") {
+            throw new Error("The selected delivery location no longer has a Wave payment link. Update its delivery settings before accepting.");
+          }
+        }
       } else if (delivery.deliveryFee !== null && delivery.deliveryFee !== undefined && Number.isFinite(Number(delivery.deliveryFee)) && Number(delivery.deliveryFee) >= 0) {
         deliveryFee = Number(delivery.deliveryFee);
       } else {
@@ -1330,8 +1405,10 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
       deliveryRequired: customer.deliveryRequired === true,
       deliveryMethod: customer.deliveryRequired === true ? "Delivery" : "Pickup",
       deliveryZone: String(customer.deliveryZone || ""),
+      deliveryZoneId: String(customer.deliveryZoneId || ""),
       deliveryAddress: String(customer.address || ""),
       deliveryFee: Math.round(deliveryFee * 100) / 100,
+      deliveryPaymentUrl,
       total: Math.round((subtotal + deliveryFee) * 100) / 100,
       currency: "GMD",
       paymentMethod: lines.every(line => Boolean(line.wavePaymentUrl)) ? "Wave Link" : "Manual arrangement",
@@ -1343,7 +1420,9 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
       priceResolutionNote: cleanResolutionNote,
       paymentInstructions: lines.some(line => !line.wavePaymentUrl)
         ? "Use the product-specific Wave links shown below when available. Contact the store for any item without a link."
-        : "Use the Wave link shown for each product. Links may require separate payments; confirm each amount in Wave.",
+        : customer.deliveryRequired
+          ? "Pay the product link once per unit, then pay the selected delivery location link once. The team manually confirms each payment."
+          : "Pay each product link once per unit. The team manually confirms payment.",
       createdAt: now,
       updatedAt: now
     });

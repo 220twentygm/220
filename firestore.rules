@@ -60,17 +60,19 @@ service cloud.firestore {
         ])
         && request.resource.data.keys().hasOnly([
           'customerUid', 'customerEmail', 'customer', 'kind', 'items',
-          'status', 'createdAt', 'updatedAt'
+          'status', 'createdAt', 'updatedAt', 'requestedPaymentMethod'
         ])
         && request.resource.data.customerUid == request.auth.uid
         && request.resource.data.customerEmail == request.auth.token.email
         && request.resource.data.kind in ['order', 'preorder']
         && request.resource.data.status == 'Request submitted'
+        && (!('requestedPaymentMethod' in request.resource.data)
+          || request.resource.data.requestedPaymentMethod in ['Wave', 'Order request'])
         && validOrderItems(request.resource.data.items)
         && request.resource.data.customer is map
         && request.resource.data.customer.keys().hasOnly([
           'name', 'email', 'phone', 'address', 'note',
-          'deliveryRequired', 'deliveryZone'
+          'deliveryRequired', 'deliveryZone', 'deliveryZoneId'
         ])
         && request.resource.data.customer.name is string
         && request.resource.data.customer.name.size() > 0
@@ -86,6 +88,9 @@ service cloud.firestore {
         && request.resource.data.customer.deliveryRequired is bool
         && request.resource.data.customer.deliveryZone is string
         && request.resource.data.customer.deliveryZone.size() <= 120
+        && (!('deliveryZoneId' in request.resource.data.customer)
+          || (request.resource.data.customer.deliveryZoneId is string
+            && request.resource.data.customer.deliveryZoneId.size() <= 128))
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
     }
@@ -193,7 +198,8 @@ service cloud.firestore {
     }
 
     match /productPaymentLinks/{productId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() || hasVerifiedEmail();
+      allow list: if isAdmin();
       allow create, update: if isAdmin()
         && request.resource.data.keys().hasAll([
           'productId',
@@ -215,6 +221,23 @@ service cloud.firestore {
         && (!('preservedWavePaymentUrls' in request.resource.data)
           || (request.resource.data.preservedWavePaymentUrls is list
             && request.resource.data.preservedWavePaymentUrls.size() <= 20))
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /deliveryPaymentLinks/{locationId} {
+      allow get: if isAdmin() || hasVerifiedEmail();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasAll([
+          'locationId', 'wavePaymentUrl', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'locationId', 'wavePaymentUrl', 'updatedAt'
+        ])
+        && request.resource.data.locationId == locationId
+        && request.resource.data.wavePaymentUrl is string
+        && request.resource.data.wavePaymentUrl.size() <= 2048
         && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
