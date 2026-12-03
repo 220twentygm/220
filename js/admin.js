@@ -44,6 +44,17 @@ const wavePaymentLink = value => {
   return link;
 };
 
+function pushEventData(type, details, now = serverTimestamp()) {
+  return {
+    type,
+    ...details,
+    status: "pending",
+    attempts: 0,
+    createdAt: now,
+    nextAttemptAt: now
+  };
+}
+
 export async function saveProduct(product, isAdmin) {
   requireAdmin(isAdmin);
   const paymentUrl = wavePaymentLink(product.wavePaymentUrl);
@@ -89,6 +100,7 @@ export async function saveProduct(product, isAdmin) {
     getDoc(productRef),
     getDoc(doc(db, "announcements", `product-${productRef.id}`))
   ]);
+  const previousData = previousProduct.exists() ? previousProduct.data() : {};
   const batch = writeBatch(db);
   if (product.id) batch.set(productRef, clean, { merge: true });
   else batch.set(productRef, { ...clean, createdAt: serverTimestamp() });
@@ -118,7 +130,10 @@ export async function saveProduct(product, isAdmin) {
       batch.delete(paymentLinkRef);
     }
   }
-  if (clean.active && (!previousProduct.exists() || previousProduct.data().active !== true) && !existingAnnouncement.exists()) {
+  const firstPublication = clean.active
+    && (!previousProduct.exists() || previousData.active !== true)
+    && !existingAnnouncement.exists();
+  if (firstPublication) {
     batch.set(doc(db, "announcements", `product-${productRef.id}`), {
       title: `NEW ARRIVAL! ${clean.name}`,
       message: `A new product has just landed at Two Twenty. Discover ${clean.name} today!`,
@@ -133,6 +148,18 @@ export async function saveProduct(product, isAdmin) {
       createdBy: auth.currentUser.uid,
       createdAt: serverTimestamp()
     });
+    batch.set(doc(db, "pushEvents", `product-published-${productRef.id}`),
+      pushEventData("product-published", { productId: productRef.id }));
+  } else if (clean.active && previousProduct.exists()) {
+    const previousStock = new Map((Array.isArray(previousData.variants) ? previousData.variants : [])
+      .map(variant => [String(variant.id || ""), Number(variant.stock) || 0]));
+    const hasRestockedVariant = clean.variants.some(variant =>
+      variant.stock > 0 && (previousStock.get(variant.id) || 0) <= 0);
+    const reactivatedWithStock = previousData.active !== true && clean.variants.some(variant => variant.stock > 0);
+    if (hasRestockedVariant || reactivatedWithStock) {
+      batch.set(doc(db, "pushEvents", `product-restocked-${productRef.id}-${crypto.randomUUID()}`),
+        pushEventData("product-restocked", { productId: productRef.id }));
+    }
   }
   await batch.commit();
   return productRef.id;
@@ -794,10 +821,16 @@ export async function publishAnnouncement(announcement, isAdmin) {
     throw new Error("Use an internal page such as #shop or a complete HTTPS destination.");
   }
   const ref = doc(collection(db, "announcements"));
-  await setDoc(ref, {
+  const batch = writeBatch(db);
+  batch.set(ref, {
     title, message, type, audience: "all", actionLabel, actionUrl,
     createdBy: auth.currentUser.uid, createdAt: serverTimestamp()
   });
+  if (type === "important") {
+    batch.set(doc(db, "pushEvents", `announcement-${ref.id}`),
+      pushEventData("announcement", { announcementId: ref.id }));
+  }
+  await batch.commit();
   return ref.id;
 }
 
@@ -995,6 +1028,13 @@ export async function updateOrderStatus(orderId, status, isAdmin, { paymentRejec
       updates.inventoryReleased = true;
     }
     transaction.update(orderRef, updates);
+    const pushEventId = paymentRejected
+      ? `payment-rejected-${orderId}`
+      : `order-status-${orderId}-${status.toLowerCase().replace(/[^a-z]+/g, "-")}`;
+    transaction.set(doc(db, "pushEvents", pushEventId), pushEventData(
+      paymentRejected ? "payment-rejected" : "order-status",
+      paymentRejected ? { orderId } : { orderId, orderStatus: status }
+    ));
     if (!customerNoticeSnapshot.exists()) {
       transaction.set(customerNoticeRef,
         notificationData(paymentRejected ? "payment_rejected" : "order_status",
@@ -1039,6 +1079,8 @@ export async function confirmManualPayment(orderId, isAdmin) {
     });
     transaction.set(customerNotificationRef(order.customerUid, `payment-confirmed-${orderId}`),
       notificationData("payment_confirmed", "Payment confirmed", `Payment for order ${order.orderNumber || orderId} was confirmed by the Two Twenty team.`, orderId));
+    transaction.set(doc(db, "pushEvents", `payment-approved-${orderId}`),
+      pushEventData("payment-approved", { orderId }));
   });
   return { success: true, paymentStatus: "Paid" };
 }
@@ -1090,6 +1132,8 @@ export async function updatePreorderStatus(preorderId, status, isAdmin) {
       });
     }
     transaction.update(ref, { status, updatedAt: serverTimestamp() });
+    transaction.set(doc(db, "pushEvents", `preorder-${preorderId}-${status.toLowerCase().replace(/[^a-z]+/g, "-")}`),
+      pushEventData("preorder-status", { preorderId, preorderStatus: status }));
   });
 }
 
@@ -1241,6 +1285,8 @@ export async function updateOrderRequestStatus(requestId, status, note, isAdmin)
       readAt: null,
       createdAt: serverTimestamp()
     });
+    transaction.set(doc(db, "pushEvents", `order-request-${requestId}-${status.toLowerCase().replace(/\s+/g, "-")}`),
+      pushEventData("order-request-status", { requestId, requestStatus: status }));
   });
 }
 
@@ -1441,6 +1487,8 @@ export async function acceptOrderRequest(requestId, { priceAgreement = false, re
         orderRef.id,
         now
       ));
+    transaction.set(doc(db, "pushEvents", `order-confirmed-${orderRef.id}`),
+      pushEventData("order-confirmed", { orderId: orderRef.id }, now));
     return { orderId: orderRef.id, orderNumber };
   });
 }

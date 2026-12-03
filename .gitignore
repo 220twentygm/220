@@ -6,3 +6,5 @@ firestore-debug.log
 .firebaserc
 functions/.env*
 functions/.secret.local
+worker/.dev.vars
+.wrangler/

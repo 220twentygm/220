@@ -57,6 +57,27 @@ async function callFunction(name, data, token) {
   return result.result;
 }
 
+async function commitFirestoreDocument(firestoreApi, path, fields, serverTimestampFields, token, createOnly = false) {
+  const document = {
+    name: `projects/demo-twotwenty/databases/(default)/documents/${path}`,
+    fields
+  };
+  const write = {
+    update: document,
+    updateMask: { fieldPaths: Object.keys(fields) },
+    updateTransforms: serverTimestampFields.map(fieldPath => ({
+      fieldPath,
+      setToServerValue: "REQUEST_TIME"
+    }))
+  };
+  if (createOnly) write.currentDocument = { exists: false };
+  return fetch(`${firestoreApi}:commit`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ writes: [write] })
+  });
+}
+
 function variantFields(stock) {
   return {
     arrayValue: {
@@ -105,7 +126,7 @@ async function main() {
   const unverifiedAdmin = await createAuthUser("unverified-admin@example.test");
   const unverifiedCustomer = await createAuthUser("unverified-customer@example.test");
   const customer = await verifyAuthUser(await createAuthUser("customer@example.test"));
-  const otherCustomer = await createAuthUser("other-customer@example.test");
+  const otherCustomer = await verifyAuthUser(await createAuthUser("other-customer@example.test"));
   const deliveryAgent = await verifyAuthUser(await createAuthUser("delivery-agent@example.test"));
   await db.doc(`admins/${adminUser.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
   await db.doc(`admins/${unverifiedAdmin.localId}`).set({ role: "admin", createdAt: FieldValue.serverTimestamp() });
@@ -149,6 +170,66 @@ async function main() {
   assert.equal((await db.doc(`deliveryAgents/${deliveryAgent.localId}`).get()).data().active, true, "the administrator can configure an eligible delivery agent");
 
   const firestoreApi = `http://${firestoreHost}/v1/projects/demo-twotwenty/databases/(default)/documents`;
+  const subscriptionId = "customer-device-smoke-test";
+  const subscriptionWrite = await commitFirestoreDocument(
+    firestoreApi,
+    `pushSubscriptions/${subscriptionId}`,
+    {
+      uid: { stringValue: customer.localId },
+      token: { stringValue: "emulator-push-token" },
+      enabled: { booleanValue: true },
+      userAgent: { stringValue: "emulator test" }
+    },
+    ["createdAt", "updatedAt"],
+    customer.idToken,
+    true
+  );
+  assert.equal(subscriptionWrite.status, 200, "a verified customer can register their own push subscription");
+  assert.equal((await fetch(`${firestoreApi}/pushSubscriptions/${subscriptionId}`, {
+    headers: { authorization: `Bearer ${otherCustomer.idToken}` }
+  })).status, 403, "customers cannot read another customer's push token");
+  const forgedSubscription = await commitFirestoreDocument(
+    firestoreApi,
+    "pushSubscriptions/forged-device",
+    {
+      uid: { stringValue: otherCustomer.localId },
+      token: { stringValue: "forged-token" },
+      enabled: { booleanValue: true },
+      userAgent: { stringValue: "emulator test" }
+    },
+    ["createdAt", "updatedAt"],
+    customer.idToken,
+    true
+  );
+  assert.equal(forgedSubscription.status, 403, "customers cannot register a push subscription for another account");
+  const forbiddenPushEvent = await commitFirestoreDocument(
+    firestoreApi,
+    "pushEvents/forged-event",
+    {
+      type: { stringValue: "payment-approved" },
+      orderId: { stringValue: "customer-order" },
+      status: { stringValue: "pending" },
+      attempts: { integerValue: "0" }
+    },
+    ["createdAt", "nextAttemptAt"],
+    customer.idToken,
+    true
+  );
+  assert.equal(forbiddenPushEvent.status, 403, "customers cannot enqueue administrative push notifications");
+  const adminPushEvent = await commitFirestoreDocument(
+    firestoreApi,
+    "pushEvents/admin-smoke-event",
+    {
+      type: { stringValue: "payment-approved" },
+      orderId: { stringValue: "smoke-order" },
+      status: { stringValue: "pending" },
+      attempts: { integerValue: "0" }
+    },
+    ["createdAt", "nextAttemptAt"],
+    adminUser.idToken,
+    true
+  );
+  assert.equal(adminPushEvent.status, 200, "an authorized admin can enqueue a validated push event");
   await db.doc(`users/${unverifiedCustomer.localId}`).set({
     uid: unverifiedCustomer.localId,
     fullName: "Unverified Customer",
@@ -608,7 +689,7 @@ async function main() {
   assert.equal(afterPreorderCancellation.data().preorderReserved, 0, "pre-order cancellation releases its reserved limit");
   assert.equal(afterPreorderCancellation.data().variants[0].stock, 3, "pre-orders do not mutate physical stock");
   assert.equal(preorderResult.requests.length, 1);
-  console.log("Firebase emulator checks passed: built-in email verification links, trusted Google/password provider policy, verified and unverified order gates, protected legacy challenge records, admin-only product Wave links, single-product manual Wave orders and confirmation, admin permissions, order ownership and amendments, idempotency, atomic stock workflows, and pre-orders.");
+  console.log("Firebase emulator checks passed: verified account gates, admin permissions, order ownership and inventory workflows, owner-only push subscriptions, and admin-only push-event creation.");
 }
 
 main().catch(error => {

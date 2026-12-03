@@ -280,6 +280,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .checkout-summary { margin-top: 18px; padding: 14px; background: var(--wash); font-size: 12px; line-height: 1.6; }
 .saved-products-section { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 16px; }
 .saved-products-section h3 { font-size: 13px; font-weight: 500; margin: 0 0 10px; }
+.push-preferences { margin-top: 20px; padding: 15px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.push-preferences-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; }
+.push-preferences-head h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.push-preferences-head p, .push-preferences-status { max-width: 430px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.push-preferences-status { margin-top: 10px; }
+.push-toggle { position: relative; display: inline-flex; align-items: center; gap: 9px; flex: 0 0 auto; white-space: nowrap; font-size: 11px; cursor: pointer; }
+.push-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.push-toggle-track { width: 42px; height: 24px; border: 1px solid #bdbdb7; border-radius: 20px; background: #e8e8e5; transition: background-color .2s ease, border-color .2s ease; }
+.push-toggle-track::after { content: ""; display: block; width: 18px; height: 18px; margin: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18); transition: transform .2s ease; }
+.push-toggle input:checked + .push-toggle-track { border-color: #171717; background: #171717; }
+.push-toggle input:checked + .push-toggle-track::after { transform: translateX(18px); }
+.push-toggle input:focus-visible + .push-toggle-track { outline: 2px solid #171717; outline-offset: 3px; }
+.push-toggle input:disabled + .push-toggle-track { cursor: not-allowed; opacity: .55; }
 .saved-products-loading .skeleton-admin-field { display: block; height: 54px; }
 .saved-products-list { display: grid; gap: 10px; }
 .saved-product-row { display: grid; grid-template-columns: 48px 1fr auto; align-items: center; gap: 11px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 11px; }

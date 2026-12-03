@@ -122,6 +122,82 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
     }
 
+    function validPushSubscriptionFields() {
+      return request.resource.data.keys().hasAll([
+          'uid', 'token', 'enabled', 'userAgent', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'token', 'enabled', 'userAgent', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.token is string
+        && request.resource.data.token.size() > 0
+        && request.resource.data.token.size() <= 4096
+        && request.resource.data.enabled is bool
+        && request.resource.data.userAgent is string
+        && request.resource.data.userAgent.size() <= 300
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validPushEvent() {
+      return isAdmin()
+        && request.resource.data.keys().hasAll([
+          'type', 'status', 'attempts', 'createdAt', 'nextAttemptAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'type', 'orderId', 'orderStatus', 'requestId', 'requestStatus',
+          'preorderId', 'preorderStatus', 'productId', 'announcementId',
+          'status', 'attempts', 'createdAt', 'nextAttemptAt'
+        ])
+        && request.resource.data.type in [
+          'payment-approved', 'payment-rejected', 'order-confirmed',
+          'order-status', 'order-request-status', 'preorder-status',
+          'product-published', 'product-restocked', 'announcement'
+        ]
+        && request.resource.data.status == 'pending'
+        && request.resource.data.attempts == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.nextAttemptAt == request.time
+        && (
+          (request.resource.data.type in ['payment-approved', 'payment-rejected', 'order-confirmed']
+            && request.resource.data.orderId is string
+            && request.resource.data.orderId.size() > 0
+            && request.resource.data.orderId.size() <= 150
+            && request.resource.data.orderId.matches('^[A-Za-z0-9_-]+$'))
+          || (request.resource.data.type == 'order-status'
+            && request.resource.data.orderId is string
+            && request.resource.data.orderId.size() > 0
+            && request.resource.data.orderId.size() <= 150
+            && request.resource.data.orderId.matches('^[A-Za-z0-9_-]+$')
+            && request.resource.data.orderStatus in ['Preparing', 'Ready', 'Completed', 'Cancelled'])
+          || (request.resource.data.type == 'order-request-status'
+            && request.resource.data.requestId is string
+            && request.resource.data.requestId.size() > 0
+            && request.resource.data.requestId.size() <= 150
+            && request.resource.data.requestId.matches('^[A-Za-z0-9_-]+$')
+            && request.resource.data.requestStatus in ['Under review', 'Rejected'])
+          || (request.resource.data.type == 'preorder-status'
+            && request.resource.data.preorderId is string
+            && request.resource.data.preorderId.size() > 0
+            && request.resource.data.preorderId.size() <= 150
+            && request.resource.data.preorderId.matches('^[A-Za-z0-9_-]+$')
+            && request.resource.data.preorderStatus in [
+              'Confirmed', 'Processing', 'Ready for Delivery', 'Delivered', 'Cancelled'
+            ])
+          || (request.resource.data.type in ['product-published', 'product-restocked']
+            && request.resource.data.productId is string
+            && request.resource.data.productId.size() > 0
+            && request.resource.data.productId.size() <= 150
+            && request.resource.data.productId.matches('^[A-Za-z0-9_-]+$'))
+          || (request.resource.data.type == 'announcement'
+            && request.resource.data.announcementId is string
+            && request.resource.data.announcementId.size() > 0
+            && request.resource.data.announcementId.size() <= 150
+            && request.resource.data.announcementId.matches('^[A-Za-z0-9_-]+$'))
+        );
+    }
+
     function validNotificationData() {
       return request.resource.data.keys().hasAll([
           'type', 'title', 'message', 'readAt', 'createdAt'
@@ -310,6 +386,30 @@ service cloud.firestore {
       allow get, list: if signedIn();
       allow create: if validAnnouncement();
       allow update, delete: if isAdmin();
+    }
+
+    match /pushSubscriptions/{subscriptionId} {
+      allow get: if isAdmin() || (hasVerifiedEmail() && resource.data.uid == request.auth.uid);
+      allow list: if false;
+      allow create: if hasVerifiedEmail()
+        && validPushSubscriptionFields()
+        && request.resource.data.createdAt == request.time;
+      allow update: if hasVerifiedEmail()
+        && validPushSubscriptionFields()
+        && request.resource.data.token == resource.data.token
+        && (request.resource.data.uid == resource.data.uid
+          ? request.resource.data.createdAt == resource.data.createdAt
+          : request.resource.data.createdAt == request.time)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'uid', 'token', 'enabled', 'userAgent', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /pushEvents/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if validPushEvent();
+      allow update, delete: if false;
     }
 
     match /deliveries/{orderId} {

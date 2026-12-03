@@ -1,0 +1,12 @@
+{
+  "name": "two-twenty-push",
+  "main": "index.js",
+  "compatibility_date": "2026-12-03",
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "twenty-10fb9",
+    "SITE_BASE_URL": "https://220twentygm.github.io/220/"
+  }
+}
