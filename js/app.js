@@ -482,7 +482,16 @@ function accountPage() {
       <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
     </section>
     <section class="account-panel" data-account-panel="orders" ${state.accountTab !== "orders" ? "hidden" : ""}><div id="account-orders"></div></section>
-    <section class="account-panel" data-account-panel="notifications" ${state.accountTab !== "notifications" ? "hidden" : ""}><div id="account-notifications"></div></section>
+    <section class="account-panel" data-account-panel="notifications" ${state.accountTab !== "notifications" ? "hidden" : ""}>
+      <section class="push-preferences" aria-labelledby="push-notifications-tab-title">
+        <div class="push-preferences-head">
+          <div><h3 id="push-notifications-tab-title">Device notifications</h3><p>Allow Notifications to hear about orders, payments, new releases and restocked products, even when the store is closed.</p></div>
+          <button class="button button-outline" type="button" data-push-control data-action="toggle-push-notifications" disabled>Enable notifications</button>
+        </div>
+        <p class="push-preferences-status" data-push-status role="status">Checking this device…</p>
+      </section>
+      <div id="account-notifications"></div>
+    </section>
     <div class="form-actions"><button class="button button-outline" data-action="signout">Sign out</button>${state.auth.isAdmin ? `<a href="#admin" class="button button-outline" data-action="close-overlay">Admin dashboard</a>` : ""}</div>
     </section></div>`;
   renderCustomerProfile();
@@ -539,15 +548,24 @@ function accountPage() {
 }
 
 function updatePushSettingsControl(status, user = state.auth.user) {
-  const toggle = document.querySelector("[data-push-toggle]");
-  const message = document.querySelector("[data-push-status]");
-  if (!toggle || !message) return;
+  const toggles = document.querySelectorAll("[data-push-toggle]");
+  const controls = document.querySelectorAll("[data-push-control]");
+  const messages = document.querySelectorAll("[data-push-status]");
+  if (!toggles.length && !controls.length) return;
   const verified = user && hasVerifiedCustomerEmail(user);
-  toggle.checked = Boolean(status.enabled);
-  toggle.disabled = !verified || !status.available || status.loading === true;
-  message.textContent = !verified
+  for (const toggle of toggles) {
+    toggle.checked = Boolean(status.enabled);
+    toggle.disabled = !verified || !status.available || status.loading === true;
+  }
+  for (const control of controls) {
+    control.dataset.pushEnabled = String(Boolean(status.enabled));
+    control.textContent = status.enabled ? "Disable notifications" : "Enable notifications";
+    control.disabled = !verified || !status.available || status.loading === true;
+  }
+  const message = !verified
     ? "Verify your email address before enabling notifications."
     : status.message || "Notification status is unavailable.";
+  messages.forEach(element => { element.textContent = message; });
 }
 
 async function refreshPushSettings(user) {
@@ -564,6 +582,37 @@ async function refreshPushSettings(user) {
       message: errorMessageForUser(error)
     }, user);
     showError(error);
+  }
+}
+
+async function changePushNotificationPreference(enabled) {
+  const user = state.auth.user;
+  if (!user || !hasVerifiedCustomerEmail(user)) {
+    updatePushSettingsControl({
+      enabled: false,
+      available: false,
+      message: "Verify your email address before enabling notifications."
+    }, user);
+    return;
+  }
+
+  document.querySelectorAll("[data-push-toggle], [data-push-control]").forEach(control => {
+    control.disabled = true;
+  });
+  document.querySelectorAll("[data-push-status]").forEach(status => {
+    status.textContent = enabled
+      ? "Enabling notifications on this device…"
+      : "Turning off notifications…";
+  });
+  try {
+    const pushNotifications = await import("./push-notifications.js");
+    if (enabled) await pushNotifications.enablePushNotifications(user.uid);
+    else await pushNotifications.disablePushNotifications(user.uid);
+    await refreshPushSettings(user);
+    notify(enabled ? "Notifications enabled on this device." : "Notifications disabled on this device.", "success");
+  } catch (error) {
+    showError(error);
+    await refreshPushSettings(user);
   }
 }
 
@@ -1736,6 +1785,9 @@ document.addEventListener("click", async event => {
     }, 0);
     window.setTimeout(() => document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }), 0);
   }
+  else if (action === "toggle-push-notifications") {
+    await changePushNotificationPreference(actionElement.dataset.pushEnabled !== "true");
+  }
   else if (action === "order-archive-view") {
     state.adminOrderView = actionElement.dataset.view === "archived" ? "archived" : "active";
     renderAdminTab();
@@ -2004,31 +2056,7 @@ document.addEventListener("change", event => {
 document.addEventListener("change", async event => {
   const toggle = event.target.closest("[data-push-toggle]");
   if (!toggle) return;
-  const user = state.auth.user;
-  if (!user || !hasVerifiedCustomerEmail(user)) {
-    toggle.checked = false;
-    updatePushSettingsControl({
-      enabled: false,
-      available: false,
-      message: "Verify your email address before enabling notifications."
-    }, user);
-    return;
-  }
-
-  const enabling = toggle.checked;
-  toggle.disabled = true;
-  const status = document.querySelector("[data-push-status]");
-  if (status) status.textContent = enabling ? "Enabling notifications on this device…" : "Turning off notifications…";
-  try {
-    const pushNotifications = await import("./push-notifications.js");
-    if (enabling) await pushNotifications.enablePushNotifications(user.uid);
-    else await pushNotifications.disablePushNotifications(user.uid);
-    await refreshPushSettings(user);
-    notify(enabling ? "Notifications enabled on this device." : "Notifications disabled on this device.", "success");
-  } catch (error) {
-    showError(error);
-    await refreshPushSettings(user);
-  }
+  await changePushNotificationPreference(toggle.checked);
 });
 
 document.addEventListener("click", event => {
