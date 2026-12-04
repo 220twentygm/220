@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, verify } from "node:crypto";
 import worker, { formatPushMessage, isSubscriptionEligible, isUnregisteredTokenResponse } from "../index.js";
 
 const env = { SITE_BASE_URL: "https://220twentygm.github.io/220/" };
@@ -60,6 +60,74 @@ test("expired FCM tokens are identified without treating payload errors as expir
     }
   }), true);
   assert.equal(isUnregisteredTokenResponse(400, { error: { status: "INVALID_ARGUMENT" } }), false);
+});
+
+test("Google OAuth failures log safe diagnostics and use a correctly signed service-account JWT", async t => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" }
+  });
+  const credentials = {
+    client_email: "push-worker@test-project.iam.gserviceaccount.com",
+    private_key: privateKey
+  };
+  const serializedCredentials = JSON.stringify(credentials);
+  const logs = [];
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  });
+  console.error = (...args) => logs.push(args);
+  globalThis.fetch = async (input, init = {}) => {
+    assert.equal(new URL(input).href, "https://oauth2.googleapis.com/token");
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers["content-type"], "application/x-www-form-urlencoded");
+    const form = new URLSearchParams(init.body);
+    assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    const assertion = form.get("assertion");
+    const [headerPart, claimPart, signaturePart] = assertion.split(".");
+    const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8"));
+    const claims = JSON.parse(Buffer.from(claimPart, "base64url").toString("utf8"));
+    assert.deepEqual(header, { alg: "RS256", typ: "JWT" });
+    assert.equal(claims.iss, credentials.client_email);
+    assert.equal(claims.scope, [
+      "https://www.googleapis.com/auth/datastore",
+      "https://www.googleapis.com/auth/firebase.messaging"
+    ].join(" "));
+    assert.equal(claims.aud, "https://oauth2.googleapis.com/token");
+    assert.ok(Math.abs(claims.iat - Math.floor(Date.now() / 1000)) <= 1);
+    assert.equal(claims.exp, claims.iat + 3600);
+    assert.equal(verify(
+      "RSA-SHA256",
+      Buffer.from(`${headerPart}.${claimPart}`),
+      publicKey,
+      Buffer.from(signaturePart, "base64url")
+    ), true);
+    return new Response(JSON.stringify({
+      error: "invalid_grant",
+      error_description: `Invalid JWT: ${assertion} ${privateKey} ${serializedCredentials}`
+    }), { status: 400, headers: { "content-type": "application/json" } });
+  };
+
+  await assert.rejects(worker.scheduled({}, {
+    FIREBASE_PROJECT_ID: "test-project",
+    GOOGLE_SERVICE_ACCOUNT_JSON: serializedCredentials
+  }), /Google OAuth token request failed\./);
+
+  assert.deepEqual(logs, [[
+    "Google OAuth token request failed.",
+    {
+      status: 400,
+      error: "invalid_grant",
+      error_description: "Invalid JWT: [REDACTED] [REDACTED] [REDACTED]"
+    }
+  ]]);
+  const serializedLogs = JSON.stringify(logs);
+  assert.equal(serializedLogs.includes(privateKey), false);
+  assert.equal(serializedLogs.includes(serializedCredentials), false);
 });
 
 test("scheduled delivery sends an order event only to the matching customer's devices", async t => {

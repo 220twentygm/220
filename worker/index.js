@@ -69,6 +69,14 @@ function encodeDocumentPath(path) {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
+function safeOAuthDiagnostic(value, sensitiveValues) {
+  if (typeof value !== "string") return "";
+  const redacted = sensitiveValues.reduce((text, sensitiveValue) => (
+    sensitiveValue ? text.split(sensitiveValue).join("[REDACTED]") : text
+  ), value);
+  return redacted.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 500);
+}
+
 async function getAccessToken(env) {
   const now = Date.now();
   if (cachedAccessToken && cachedAccessTokenExpiry > now + TOKEN_EXPIRY_SKEW) return cachedAccessToken;
@@ -118,7 +126,22 @@ async function getAccessToken(env) {
       assertion
     })
   });
-  if (!response.ok) throw new Error(`Google OAuth token request failed (${response.status}).`);
+  if (!response.ok) {
+    let oauthResponse = {};
+    try {
+      oauthResponse = await response.json();
+    } catch {
+      // Some upstream failures may not include a JSON error response.
+    }
+    if (!oauthResponse || typeof oauthResponse !== "object") oauthResponse = {};
+    const sensitiveValues = [env.GOOGLE_SERVICE_ACCOUNT_JSON, credentials.private_key, assertion];
+    console.error("Google OAuth token request failed.", {
+      status: response.status,
+      error: safeOAuthDiagnostic(oauthResponse.error, sensitiveValues),
+      error_description: safeOAuthDiagnostic(oauthResponse.error_description, sensitiveValues)
+    });
+    throw new Error("Google OAuth token request failed.");
+  }
   const result = await response.json();
   if (!result.access_token || !Number.isFinite(Number(result.expires_in))) {
     throw new Error("Google OAuth returned an invalid access token response.");
