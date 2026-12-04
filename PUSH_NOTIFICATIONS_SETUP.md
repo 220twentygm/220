@@ -42,7 +42,7 @@ Then run the Pages workflow again (Actions → Deploy to GitHub Pages → Run wo
 ## Customer and admin behavior
 
 - Customers must be signed in with a verified email. Each browser/device has its own subscription; disabling notifications marks that device inactive and unsubscribes its browser token.
-- Payment approval/rejection, accepted orders, order and pre-order status changes, newly published products, zero-to-positive variant restocks, and **Important** announcements enter the durable Firestore outbox.
+- Payment approval/rejection, accepted orders, order and pre-order status changes, newly published products, zero-to-positive variant restocks, and all store-wide announcements enter the durable Firestore outbox.
 - Product and order messages use the current product/order records and link to the relevant storefront page. The Worker will not send an event for an inactive product, a product that is still sold out, or an invalid source record.
 - The Worker retries transient send failures with backoff and marks repeatedly failing events as failed. FCM `UNREGISTERED` tokens are removed. Check `pushEvents` in Firestore and the Cloudflare Worker logs if delivery needs investigation.
 - The notification sound, display, and delivery time are controlled by the browser/device. On iOS/iPadOS, web push requires a supported iOS version and the site to be installed to the Home Screen. Permission must be allowed on each device.

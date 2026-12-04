@@ -371,7 +371,8 @@ async function readEventSource(env, token, event) {
   }
   if (event.type === "announcement") {
     const result = await readDocument(env, token, `announcements/${event.announcementId}`);
-    if (!result || result.data.type !== "important" || result.data.audience !== "all") return null;
+    if (!result || !["general", "promotion", "important"].includes(result.data.type)
+      || result.data.audience !== "all") return null;
     return { uid: "", data: result.data };
   }
   return null;
@@ -500,6 +501,10 @@ async function processEvent(env, token, entry, now) {
   const active = subscriptions.filter(subscription => isSubscriptionEligible(subscription.data, target.uid));
 
   if (!subscriptions.length) {
+    console.warn("Push event has no device subscriptions.", {
+      eventType: event.type,
+      subscriptionCount: 0
+    });
     await patchEvent(env, token, entry, {
       status: "sent",
       sentAt: now,
@@ -524,6 +529,14 @@ async function processEvent(env, token, entry, now) {
     ));
   }
   const failures = outcomes.filter(item => item.outcome.failed);
+  console.info("Push delivery attempt completed.", {
+    eventType: event.type,
+    subscriptionCount: active.length,
+    acceptedCount: outcomes.filter(item => item.outcome.delivered).length,
+    expiredCount: expired.length,
+    failedCount: failures.length,
+    failureCodes: [...new Set(failures.map(item => item.outcome.code))]
+  });
   const attempts = Number(entry.data.attempts || 0) + (failures.length ? 1 : 0);
   if (failures.length && attempts >= MAX_ATTEMPTS) {
     await patchEvent(env, token, entry, {

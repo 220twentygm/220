@@ -826,10 +826,8 @@ export async function publishAnnouncement(announcement, isAdmin) {
     title, message, type, audience: "all", actionLabel, actionUrl,
     createdBy: auth.currentUser.uid, createdAt: serverTimestamp()
   });
-  if (type === "important") {
-    batch.set(doc(db, "pushEvents", `announcement-${ref.id}`),
-      pushEventData("announcement", { announcementId: ref.id }));
-  }
+  batch.set(doc(db, "pushEvents", `announcement-${ref.id}`),
+    pushEventData("announcement", { announcementId: ref.id }));
   await batch.commit();
   return ref.id;
 }
