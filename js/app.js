@@ -3,8 +3,8 @@ import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, loginAdmin
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, removeCartItems, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
-import { homepageImageReference } from "./admin-tools.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, ensureDefaultMainCategories, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
+import { DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory } from "./admin-tools.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -12,7 +12,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminCategorySelection: "", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 Object.assign(state, { adminCustomers: [], analyticsPeriod: "all", trendingDraft: null, trendingSearch: "" });
 state.adminLoads.customers = false;
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
@@ -102,19 +102,8 @@ const categorySections = [
   ["accessories", "Accessories"],
   ["other", "Other collections"]
 ];
-const WOMENS_CATEGORIES = [
-  ["women-clothing", ["T-Shirts", "Crop Tops", "Tank Tops", "Blouses", "Shirts", "Bodysuits", "Hoodies", "Sweatshirts", "Sweaters", "Cardigans", "Dresses", "Skirts", "Jeans", "Sweatpants", "Leggings", "Trousers", "Shorts", "Cargo Pants", "Jumpsuits", "Rompers", "Tracksuits", "Jackets", "Blazers", "Coats", "Two-Piece Sets"]],
-  ["women-accessories", ["Caps", "Hats", "Sunglasses", "Handbags", "Shoulder Bags", "Tote Bags", "Purses", "Belts", "Scarves", "Watches", "Jewellery", "Earrings", "Necklaces", "Bracelets"]],
-  ["women-footwear", ["Sneakers", "Heels", "Sandals", "Slides", "Boots", "Flats", "Loafers"]]
-].flatMap(([section, names]) => names.map(name => ({ section, name })));
-const MENS_CATEGORIES = ["T-Shirts", "Shirts", "Polos", "Hoodies", "Sweatshirts", "Sweaters", "Jeans", "Trousers", "Shorts", "Cargo Pants", "Tracksuits", "Jackets", "Coats", "Caps", "Belts"].map(name => ({ section: "men-clothing", name }));
-const UNISEX_CATEGORIES = ["T-Shirts", "Hoodies", "Sweatshirts", "Sweaters", "Jeans", "Trousers", "Shorts", "Tracksuits", "Jackets", "Caps", "Bags", "Accessories"].map(name => ({ section: "unisex-clothing", name }));
-const ACCESSORIES_CATEGORIES = ["Caps", "Hats", "Bags", "Belts", "Sunglasses", "Watches", "Jewellery", "Scarves", "Wallets", "Keychains"].map(name => ({ section: "accessories", name }));
-const groupedCategories = categories => categorySections
-  .map(([section, label]) => ({ section, label, categories: sortCategories(categories.filter(item => (categorySections.some(([key]) => key === item.section) ? item.section : "other") === section)) }))
-  .filter(group => group.categories.length);
-const categoryOptionGroups = (categories, selectedId = "", includeUnavailable = false) => groupedCategories(categories)
-  .map(group => `<optgroup label="${escapeHtml(group.label)}">${group.categories.map(item => `<option value="${escapeHtml(item.id)}" ${selectedId === item.id ? "selected" : ""} ${!includeUnavailable && item.availability === "COMING SOON" ? "disabled" : ""}>${escapeHtml(item.name)}${item.availability === "COMING SOON" ? " · Coming soon" : ""}</option>`).join("")}</optgroup>`)
+const categoryOptionGroups = (categories, selectedId = "", includeUnavailable = false) => sortCategories(categories)
+  .map(item => `<option value="${escapeHtml(item.id)}" ${selectedId === item.id ? "selected" : ""} ${!includeUnavailable && item.availability === "COMING SOON" ? "disabled" : ""}>${escapeHtml(item.name)}${item.availability === "COMING SOON" ? " · Coming soon" : ""}</option>`)
   .join("");
 const websiteMode = () => ["TESTING", "BETA", "FULL RELEASE"].includes(state.settings.store?.websiteMode)
   ? state.settings.store.websiteMode
@@ -295,7 +284,7 @@ function home() {
     ${collectionSection("Selected for you", "Two Twenty essentials", featured, "Explore")}
     ${trending.length ? collectionSection("Trending", "Picked by Two Twenty", trending, "Discover") : ""}
     <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by category</h2></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
-      ${categories.length ? groupedCategories(categories).map(group => `<div class="category-group"><div class="category-group-heading"><h3>${escapeHtml(group.label)}</h3><a class="text-link" href="#shop?section=${encodeURIComponent(group.section)}">View all ↗</a></div><div class="category-grid">${group.categories.slice(0, 4).map(categoryTile).join("")}</div></div>`).join("") : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
+      ${categories.length ? `<div class="category-grid">${categories.map(categoryTile).join("")}</div>` : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
     </section>
     <section class="brand-story" id="our-story">
       <div class="brand-story-heading"><p class="section-kicker">Our story / 220</p><h2>Four teenagers.<br>One idea: build it here.</h2></div>
@@ -346,7 +335,6 @@ function getShopFilters() {
   return {
     search: state.filters.search ?? hashQuery.get("q") ?? "",
     category: state.filters.category ?? hashQuery.get("category") ?? "",
-    section: state.filters.section ?? hashQuery.get("section") ?? "",
     size: state.filters.size ?? "",
     color: state.filters.color ?? "",
     availability: state.filters.availability ?? "",
@@ -368,7 +356,6 @@ function shop() {
     const text = `${product.name} ${product.description} ${categoryName(product.categoryId)} ${(product.variants || []).map(item => `${item.size} ${item.color}`).join(" ")}`.toLowerCase();
     return (!filter.search || text.includes(filter.search.toLowerCase()))
       && (!filter.category || product.categoryId === filter.category)
-      && (!filter.section || (state.categories.find(item => item.id === product.categoryId)?.section || "other") === filter.section)
       && (!filter.size || (product.variants || []).some(item => item.size.toLowerCase() === filter.size.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
       && (!filter.color || (product.variants || []).some(item => item.color.toLowerCase() === filter.color.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
       && (!filter.availability || (filter.availability === "available" && stockTotal(product) > 0) || (filter.availability === "soldout" && stockTotal(product) === 0))
@@ -392,7 +379,6 @@ function shop() {
     <div class="page-heading"><div><p class="section-kicker">220 / Unisex collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
       <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
-      <select class="select" data-filter="section" aria-label="Category section"><option value="">All sections</option>${categorySections.map(([section, label]) => `<option value="${section}" ${filter.section === section ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
       <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${categoryOptionGroups(state.categories, filter.category)}</select>
       <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
@@ -1178,6 +1164,46 @@ function renderAdminLoading(tab) {
   return `<section class="admin-loading-state" role="status" aria-label="Loading ${labels[tab]}" aria-busy="true"><div class="admin-toolbar"><h2>Loading ${labels[tab]}</h2><span class="loader" aria-hidden="true"></span></div>${content}</section>`;
 }
 
+function renderAdminCategories() {
+  const categories = sortCategories(state.adminCategories);
+  if (!categories.some(category => category.id === state.adminCategorySelection)) {
+    state.adminCategorySelection = categories[0]?.id || "";
+  }
+  const selectedCategory = categories.find(category => category.id === state.adminCategorySelection);
+  const categoryProducts = selectedCategory
+    ? state.adminProducts.filter(product => product.categoryId === selectedCategory.id)
+    : [];
+  const rows = categories.map(category => {
+    const productCount = state.adminProducts.filter(product => product.categoryId === category.id).length;
+    const isDefault = isDefaultMainCategory(category);
+    return `<tr>
+      <td><strong>${escapeHtml(category.name)}</strong>${isDefault ? ` <span class="default-category-badge">Default</span>` : ""}</td>
+      <td>${productCount}</td>
+      <td>${category.availability === "COMING SOON" ? `<span class="category-coming-soon">Coming soon</span>` : category.active === false ? "Inactive" : "Active"}</td>
+      <td><div class="table-actions">
+        <button class="table-action" type="button" data-select-category="${escapeHtml(category.id)}">Select</button>
+        <button class="table-action" type="button" data-edit-category="${escapeHtml(category.id)}">Edit</button>
+        <button class="table-action" type="button" data-remove-category="${escapeHtml(category.id)}" ${isDefault ? "disabled title=\"Default categories are protected\"" : ""}>Delete</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+  return `<div class="admin-toolbar"><div><h2>Main categories</h2><p class="modal-footnote">All categories are top-level storefront categories. Existing product assignments are preserved.</p></div><div class="admin-toolbar-actions">
+      <button class="button button-small" type="button" data-action="new-category">+ Add Category</button>
+    </div></div>
+    <div class="category-manager-grid">
+      <section class="analytics-panel category-manager-list"><h3>All main categories</h3>
+        ${categories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Products</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>No categories found. Add the defaults or create a category to get started.</p></div>`}
+      </section>
+      <section class="analytics-panel category-products-panel"><h3>Products by category</h3>
+        ${categories.length ? `<label class="form-field">Select a category<select class="select" data-admin-category-select>${categories.map(category => `<option value="${escapeHtml(category.id)}" ${selectedCategory?.id === category.id ? "selected" : ""}>${escapeHtml(category.name)}${isDefaultMainCategory(category) ? " · Default" : ""}</option>`).join("")}</select></label>
+          <div class="admin-toolbar"><h4>${escapeHtml(selectedCategory?.name || "Selected category")}</h4><button class="button button-outline button-small" type="button" data-action="new-product" data-category-id="${escapeHtml(selectedCategory?.id || "")}" ${selectedCategory ? "" : "disabled"}>Add product to category</button></div>
+          ${categoryProducts.length ? adminTableProducts(categoryProducts) : `<div class="empty-state"><p>No products are assigned to this category yet.</p></div>`}`
+          : `<div class="empty-state"><p>Create or initialize a category to manage its products.</p></div>`}
+      </section>
+    </div>
+    <details class="category-presets"><summary>Default category presets</summary><p class="modal-footnote">The four defaults are Men's, Women's, Unisex, and Accessories. This safely creates any missing defaults or protects matching existing categories without changing product assignments.</p><div class="default-category-presets">${DEFAULT_MAIN_CATEGORIES.map(category => `<span>${escapeHtml(category.name)}</span>`).join("")}</div><button class="button button-outline button-small" type="button" data-action="ensure-default-categories">Ensure default categories</button></details>`;
+}
+
 function renderAdminTab() {
   const root = document.querySelector("#admin-content");
   if (!root) return;
@@ -1189,7 +1215,7 @@ function renderAdminTab() {
     overview: ["products", "productPaymentLinks", "orders", "categories", "customers"],
     products: ["products", "productPaymentLinks"],
     inventory: ["products", "productPaymentLinks"],
-    categories: ["categories"],
+    categories: ["categories", "products"],
     trending: ["products", "settings"],
     homepage: ["settings"],
     "website-mode": ["settings"],
@@ -1237,7 +1263,7 @@ function renderAdminTab() {
     return;
   }
   if (state.adminTab === "categories") {
-    root.innerHTML = `<div class="admin-toolbar"><div><h2>Store categories</h2><p class="modal-footnote">Product order is numbered independently within each category. Category display order stays unchanged when products are organized. Use Sync Product Visibility once after this update to migrate existing products for secure category filtering.</p></div><div class="admin-toolbar-actions"><button class="button button-outline button-small" data-action="organize-products">Automatically Organize</button><button class="button button-outline button-small" data-action="sync-category-availability">Sync Product Visibility</button><button class="button button-outline button-small" data-action="seed-categories" data-category-section="women">Add women's categories</button><button class="button button-outline button-small" data-action="seed-categories" data-category-section="men">Add men's categories</button><button class="button button-outline button-small" data-action="seed-categories" data-category-section="unisex">Add unisex categories</button><button class="button button-outline button-small" data-action="seed-categories" data-category-section="accessories">Add Accessories Categories</button><button class="button button-small" data-action="new-category">Add category</button></div></div>${state.adminCategories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Section</th><th>Description</th><th>Display order</th><th>Availability</th><th>Visibility</th><th>Actions</th></tr></thead><tbody>${sortCategories(state.adminCategories).map(category => `<tr><td>${escapeHtml(category.name)}</td><td>${escapeHtml(categorySections.find(([key]) => key === category.section)?.[1] || "Other collections")}</td><td>${escapeHtml(category.description || "")}</td><td>${Number(category.displayOrder || 0)}</td><td>${category.availability === "COMING SOON" ? `<span class="category-coming-soon">Coming soon</span>` : "Active"}</td><td>${category.active === false ? "Hidden" : "Visible"}</td><td><div class="table-actions"><button class="table-action" data-edit-category="${escapeHtml(category.id)}">Edit</button><button class="table-action" data-remove-category="${escapeHtml(category.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet.</p></div>`}`;
+    root.innerHTML = renderAdminCategories();
     return;
   }
   if (state.adminTab === "trending") {
@@ -1379,10 +1405,10 @@ function renderAdminTab() {
   }
 }
 
-function openProductForm(product = null) {
+function openProductForm(product = null, defaultCategoryId = "") {
   state.imageObjectUrls.forEach(URL.revokeObjectURL);
   state.imageObjectUrls = [];
-  const p = product || { name: "", description: "", price: "", categoryId: "", images: [], variants: [], details: "", condition: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const p = product || { name: "", description: "", price: "", categoryId: defaultCategoryId, images: [], variants: [], details: "", condition: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
   const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
@@ -1436,8 +1462,44 @@ function imageReferenceLoads(src) {
   });
 }
 
-function openCategoryForm(category = null) {
-  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop><div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div><form id="category-form" data-category-id="${escapeHtml(category?.id || "")}"><label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label><label class="form-field" style="margin-top:12px">Store section<select class="select" name="section">${categorySections.map(([section, label]) => `<option value="${section}" ${(category?.section || "other") === section ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label><label class="form-field" style="margin-top:12px">Availability<select class="select" name="availability"><option value="ACTIVE" ${(category?.availability || "ACTIVE") === "ACTIVE" ? "selected" : ""}>Active</option><option value="COMING SOON" ${category?.availability === "COMING SOON" ? "selected" : ""}>Coming soon</option></select></label><label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label><div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div><label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label><label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder || 0)}"></label><label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label><div class="form-actions"><button class="button">Save category</button></div></form></section></div>`;
+function openCategoryForm(category = null, defaultSection = "other") {
+  const nextDisplayOrder = Math.max(0, ...state.adminCategories.map(item => Number(item.displayOrder) || 0)) + 1;
+  const selectedSection = categorySections.some(([section]) => section === category?.section)
+    ? category.section
+    : categorySections.some(([section]) => section === defaultSection) ? defaultSection : "other";
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop>
+    <div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div>
+    <form id="category-form" data-category-id="${escapeHtml(category?.id || "")}">
+      <input type="hidden" name="section" value="${selectedSection}">
+      <label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label>
+      <label class="form-field" style="margin-top:12px">Availability<select class="select" name="availability"><option value="ACTIVE" ${(category?.availability || "ACTIVE") === "ACTIVE" ? "selected" : ""}>Active</option><option value="COMING SOON" ${category?.availability === "COMING SOON" ? "selected" : ""}>Coming soon</option></select></label>
+      <label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label>
+      <div class="file-preview" id="category-image-preview">${category?.image ? renderImage(imageUrl(category.image), `${category.name} preview`) : ""}</div>
+      <label class="form-field" style="margin-top:12px">Description (optional)<textarea class="textarea" name="description">${escapeHtml(category?.description || "")}</textarea></label>
+      <label class="form-field" style="margin-top:12px">Display order<input class="field" type="number" step="1" name="displayOrder" value="${Number(category?.displayOrder ?? nextDisplayOrder)}"></label>
+      <label class="form-field" style="margin-top:12px"><span><input type="checkbox" name="active" ${category?.active === false ? "" : "checked"}> Show this category in the shop</span></label>
+      <div class="form-actions"><button class="button" type="submit">Save category</button></div>
+    </form>
+  </section></div>`;
+}
+
+function openCategoryRemovalForm(category) {
+  const products = state.adminProducts.filter(product => product.categoryId === category.id);
+  if (isDefaultMainCategory(category)) {
+    notify("Default main categories are protected from deletion.", "error");
+    return;
+  }
+  const destinations = sortCategories(state.adminCategories.filter(item => item.id !== category.id));
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-category-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">Category management</p><h2 id="delete-category-title">Delete ${escapeHtml(category.name)}?</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
+    <form id="category-delete-form" data-category-id="${escapeHtml(category.id)}">
+      <p class="modal-footnote">${products.length
+        ? `${products.length} product${products.length === 1 ? " is" : "s are"} assigned to this category. Choose where to move them. Product details and stock will be preserved.`
+        : "Choose where any products assigned before deletion should be moved. If none are assigned, this choice will have no effect."}</p>
+      <label class="form-field">Move products to<select class="select" name="targetCategoryId"><option value="">Uncategorised</option>${destinations.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <div class="form-actions"><button class="button button-danger" type="submit">Confirm delete</button><button class="button button-outline" type="button" data-action="close-overlay">Cancel</button></div>
+    </form>
+  </section></div>`;
 }
 
 function driverDashboard() {
@@ -1794,6 +1856,12 @@ document.addEventListener("click", async event => {
     }
     const edit = event.target.closest("[data-edit-product]");
     if (edit) { openProductForm(findProduct(edit.dataset.editProduct)); return; }
+    const categorySelection = event.target.closest("[data-select-category]");
+    if (categorySelection) {
+      state.adminCategorySelection = categorySelection.dataset.selectCategory;
+      renderAdminTab();
+      return;
+    }
     const categoryEdit = event.target.closest("[data-edit-category]");
     if (categoryEdit) { openCategoryForm(state.adminCategories.find(item => item.id === categoryEdit.dataset.editCategory)); return; }
     const hide = event.target.closest("[data-hide-product]");
@@ -1816,11 +1884,8 @@ document.addEventListener("click", async event => {
     }
     const removeCategoryButton = event.target.closest("[data-remove-category]");
     if (removeCategoryButton) {
-      if (!confirm("Remove this category? Products using it will remain in the catalogue.")) return;
-      await withLoading(removeCategoryButton, "Deleting…", async () => {
-        try { await removeCategory(removeCategoryButton.dataset.removeCategory, state.auth.isAdmin); notify("Category removed.", "success"); }
-        catch (error) { showError(error); }
-      });
+      const category = state.adminCategories.find(item => item.id === removeCategoryButton.dataset.removeCategory);
+      if (category) openCategoryRemovalForm(category);
       return;
     }
     const saveStock = event.target.closest("[data-save-stock]");
@@ -2183,45 +2248,29 @@ document.addEventListener("click", async event => {
     preview.src = homepageHeroUrl(field.value);
     preview.onerror = () => notify("The image could not be loaded. Check the URL or public asset path.", "error");
   }
-  else if (action === "new-product") openProductForm();
+  else if (action === "new-product") openProductForm(null, actionElement.dataset.categoryId || "");
   else if (action === "use-legacy-wave-link") {
     const input = document.querySelector('#product-form [name="wavePaymentUrl"]');
     if (input) input.value = actionElement.dataset.waveLink || "";
   }
-  else if (action === "new-category") openCategoryForm();
+  else if (action === "new-category") openCategoryForm(null, actionElement.dataset.categorySection || "other");
+  else if (action === "ensure-default-categories") {
+    await withLoading(actionElement, "Checking defaults…", async () => {
+      try {
+        const result = await ensureDefaultMainCategories(state.auth.isAdmin);
+        const message = result.created
+          ? `${result.created} default categor${result.created === 1 ? "y" : "ies"} added; existing category assignments were preserved.`
+          : result.protected
+            ? `Protected ${result.protected} existing default categor${result.protected === 1 ? "y" : "ies"}.`
+            : "All four default categories already exist and are protected.";
+        notify(message, "success");
+      } catch (error) { showError(error); }
+    });
+  }
   else if (action === "add-delivery-zone") {
     document.querySelector("#delivery-zone-list")?.insertAdjacentHTML("beforeend", deliveryZoneSettingsRow());
   } else if (action === "remove-delivery-zone") {
     actionElement.closest("[data-delivery-zone-row]")?.remove();
-  }
-  else if (action === "seed-categories") {
-    const sectionKey = actionElement.dataset.categorySection || "women";
-    const categories = sectionKey === "men" ? MENS_CATEGORIES
-      : sectionKey === "unisex" ? UNISEX_CATEGORIES
-        : sectionKey === "accessories" ? ACCESSORIES_CATEGORIES : WOMENS_CATEGORIES;
-    const label = sectionKey === "men" ? "men's"
-      : sectionKey === "unisex" ? "unisex"
-        : sectionKey === "accessories" ? "accessories" : "women's";
-    const categoryId = item => sectionKey === "women"
-      ? item.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")
-      : `${item.section}-${item.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
-    const existing = new Map(state.adminCategories.map(category => [category.id, category]));
-    const missing = categories.filter(item => !existing.has(categoryId(item)));
-    const needingSection = categories.filter(item => existing.has(categoryId(item)) && existing.get(categoryId(item)).section !== item.section);
-    if (!missing.length && !needingSection.length) { notify(`All ${label} categories already exist.`, "success"); return; }
-    await withLoading(actionElement, "Updating categories…", async () => {
-      try {
-        const nextOrder = Math.max(-1, ...state.adminCategories.map(category => Number(category.displayOrder || 0)));
-        await Promise.all([
-          ...missing.map((item, index) => saveCategory({ ...item, id: categoryId(item), active: true, displayOrder: nextOrder + index + 1 }, state.auth.isAdmin)),
-          ...needingSection.map(item => {
-            const category = existing.get(categoryId(item));
-            return saveCategory({ ...category, ...item, id: category.id }, state.auth.isAdmin);
-          })
-        ]);
-        notify(`${missing.length} ${label} categories added; ${needingSection.length} existing categories organized.`, "success");
-      } catch (error) { showError(error); }
-    });
   } else if (action === "save-product") {
     const productId = actionElement.dataset.productId || state.currentProductId;
     if (websiteMode() === "BETA") {
@@ -2447,6 +2496,12 @@ document.addEventListener("change", event => {
       });
     return;
   }
+  const categorySelection = event.target.closest("[data-admin-category-select]");
+  if (categorySelection) {
+    state.adminCategorySelection = categorySelection.value;
+    renderAdminTab();
+    return;
+  }
   const filter = event.target.dataset.filter;
   if (filter) {
     state.filters[filter] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
@@ -2479,6 +2534,7 @@ document.addEventListener("submit", async event => {
     : form.id === "checkout-form" ? "Submitting…"
       : form.id === "product-form" ? "Saving product…"
         : form.id === "category-form" ? "Saving category…"
+        : form.id === "category-delete-form" ? "Deleting category…"
           : form.id === "settings-form" ? "Saving settings…"
           : form.id === "delivery-settings-form" ? "Saving delivery settings…"
             : form.id === "amend-order-form" ? "Approving amendment…"
@@ -2562,9 +2618,18 @@ document.addEventListener("submit", async event => {
       notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
     } else if (form.id === "category-form") {
       const data = new FormData(form);
-      await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), section: data.get("section"), availability: data.get("availability"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
+      state.adminCategorySelection = await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), section: data.get("section"), availability: data.get("availability"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
       overlay.innerHTML = "";
       notify("Category saved.", "success");
+    } else if (form.id === "category-delete-form") {
+      const data = new FormData(form);
+      const deletedCategoryId = form.dataset.categoryId;
+      const result = await removeCategory(deletedCategoryId, state.auth.isAdmin, String(data.get("targetCategoryId") || ""));
+      if (state.adminCategorySelection === deletedCategoryId) state.adminCategorySelection = "";
+      overlay.innerHTML = "";
+      notify(result.moved
+        ? `Category deleted; ${result.moved} product${result.moved === 1 ? " was" : "s were"} moved safely.`
+        : "Category deleted.", "success");
     } else if (form.id === "homepage-hero-form") {
       const data = new FormData(form);
       const image = homepageImageReference(data.get("heroImage"));

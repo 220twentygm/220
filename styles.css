@@ -420,6 +420,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 body.testing-mode-public .announcement, body.testing-mode-public .site-header, body.testing-mode-public .top-social-links, body.testing-mode-public #mobile-menu, body.testing-mode-public #site-footer { display: none !important; }
 .admin-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 22px 0 14px; }
 .admin-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.category-manager-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 14px; margin: 12px 0; }
+.category-manager-grid .analytics-panel { min-width: 0; margin: 0; }
+.category-products-panel .admin-toolbar { margin: 14px 0; }
+.default-category-badge { display: inline-block; padding: 3px 6px; border: 1px solid var(--line); color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+.button-danger { border-color: #b43e3e; color: #a62f2f; }
+.category-presets { margin: 0 0 16px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.category-presets summary { cursor: pointer; font-size: 11px; font-weight: 500; }
+.default-category-presets { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
+.default-category-presets span { padding: 6px 9px; border: 1px solid var(--line); background: var(--wash); font-size: 10px; }
 .admin-toolbar h2 { font-size: 17px; font-weight: 500; margin: 0; }
 .table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); }
 .admin-table { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 11px; }
@@ -488,6 +497,7 @@ body.testing-mode-public .announcement, body.testing-mode-public .site-header, b
   .trust-section { grid-template-columns: 1fr 1fr; gap: 30px; }
   .homepage-customization { grid-template-columns: 1fr; }
   .analytics-split { grid-template-columns: 1fr; }
+  .category-manager-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 480px) {
   .email-verification-panel { padding: 14px; }

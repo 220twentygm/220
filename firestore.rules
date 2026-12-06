@@ -347,7 +347,15 @@ service cloud.firestore {
 
     match /categories/{categoryId} {
       allow read: if isAdmin() || (publicStoreAvailable() && resource.data.active == true);
-      allow create, update, delete: if isAdmin();
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        && (!('isDefault' in resource.data)
+          || resource.data.isDefault != true
+          || request.resource.data.isDefault == true);
+      allow delete: if isAdmin()
+        && !(categoryId in ['main-mens', 'main-womens', 'main-unisex', 'main-accessories'])
+        && !(resource.data.name in ["Men's", "Women's", "Unisex", "Accessories"])
+        && (!('isDefault' in resource.data) || resource.data.isDefault != true);
     }
 
     match /users/{userId} {

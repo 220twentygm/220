@@ -184,6 +184,7 @@ async function main() {
   await db.doc("products/inactive-product").set({ name: "Inactive", active: false });
   await db.doc("categories/smoke-category").set({ name: "Visible category", active: true });
   await db.doc("categories/smoke-coming-soon").set({ name: "Coming soon category", active: true, availability: "COMING SOON" });
+  await db.doc("categories/main-mens").set({ name: "Men's", active: true, isDefault: true });
   await db.doc("products/coming-soon-product").set({
     name: "Coming Soon Product",
     active: true,
@@ -279,6 +280,37 @@ async function main() {
   assert.equal((await fetch(`${firestoreApi}/products/coming-soon-product`)).status, 403, "customers cannot directly read products assigned to coming-soon categories");
   assert.equal((await fetch(`${firestoreApi}/categories/smoke-category`)).status, 200, "public reads can access active categories");
   assert.equal((await fetch(`${firestoreApi}/categories/smoke-coming-soon`)).status, 200, "customers can see a category marked coming soon");
+  const unauthorizedCategoryCreate = await commitFirestoreDocument(
+    firestoreApi,
+    "categories/customer-category",
+    { name: { stringValue: "Customer category" }, active: { booleanValue: true } },
+    [],
+    customer.idToken,
+    true
+  );
+  assert.equal(unauthorizedCategoryCreate.status, 403, "customers cannot create categories");
+  const adminCategoryCreate = await commitFirestoreDocument(
+    firestoreApi,
+    "categories/admin-category",
+    { name: { stringValue: "Admin category" }, active: { booleanValue: true } },
+    [],
+    adminUser.idToken,
+    true
+  );
+  assert.equal(adminCategoryCreate.status, 200, "authorized admins can create categories");
+  const demoteDefaultCategory = await commitFirestoreDocument(
+    firestoreApi,
+    "categories/main-mens",
+    { isDefault: { booleanValue: false } },
+    [],
+    adminUser.idToken
+  );
+  assert.equal(demoteDefaultCategory.status, 403, "admins cannot remove default-category protection");
+  const deleteDefaultCategory = await fetch(`${firestoreApi}/categories/main-mens`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${adminUser.idToken}` }
+  });
+  assert.equal(deleteDefaultCategory.status, 403, "admins cannot delete a protected default category");
   const productQueryFilters = [["storefrontVisible", "EQUAL", { booleanValue: true }]];
   const broadProductQuery = await queryProducts(firestoreApi, []);
   assert.equal(broadProductQuery.response.status, 403, "broad product queries cannot bypass coming-soon category restrictions");

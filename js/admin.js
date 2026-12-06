@@ -1,6 +1,6 @@
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
-import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
 
 function requireAdmin(isAdmin) {
   if (!firebaseReady || !auth.currentUser || !isAdmin) throw new Error("Administrator access is required.");
@@ -223,7 +223,14 @@ export async function saveCategory(category, isAdmin) {
   const section = sections.has(category.section) ? category.section : "other";
   const availability = ["ACTIVE", "COMING SOON"].includes(category.availability) ? category.availability : "ACTIVE";
   const id = category.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-  const snapshot = await getDoc(doc(db, "categories", id));
+  const [snapshot, categoriesSnapshot] = await Promise.all([
+    getDoc(doc(db, "categories", id)),
+    getDocsFromServer(collection(db, "categories"))
+  ]);
+  const duplicate = categoriesSnapshot.docs.find(item =>
+    item.id !== (category.id || "") && normalizeCategoryName(item.data().name) === normalizeCategoryName(name));
+  if (duplicate) throw new Error(`A category named "${duplicate.data().name}" already exists.`);
+  if (!category.id && snapshot.exists()) throw new Error("A category with this ID already exists. Choose a more specific name.");
   const categoryData = {
     name,
     section,
@@ -401,10 +408,102 @@ export async function archiveOrder(orderId, archived, isAdmin) {
   });
 }
 
-export async function removeCategory(categoryId, isAdmin) {
+export async function removeCategory(categoryId, isAdmin, targetCategoryId) {
   requireAdmin(isAdmin);
-  await updateCategoryProductsAvailability(categoryId, "UNAVAILABLE");
-  await deleteDoc(doc(db, "categories", categoryId));
+  const categoryRef = doc(db, "categories", categoryId);
+  const categorySnapshot = await getDocFromServer(categoryRef);
+  if (!categorySnapshot.exists()) throw new Error("Category was not found.");
+  const category = { id: categoryId, ...categorySnapshot.data() };
+  if (isDefaultMainCategory(category)) throw new Error("The four default categories cannot be deleted.");
+  if (targetCategoryId === categoryId) throw new Error("Choose a different category for these products.");
+
+  const sourceProducts = await getDocsFromServer(query(
+    collection(db, "products"),
+    where("categoryId", "==", categoryId)
+  ));
+  if (sourceProducts.size && targetCategoryId === undefined) {
+    throw new Error("Choose where to move this category's products before deleting it.");
+  }
+
+  let targetAvailable = true;
+  let nextOrder = 1;
+  if (targetCategoryId) {
+    const targetRef = doc(db, "categories", targetCategoryId);
+    const targetSnapshot = await getDocFromServer(targetRef);
+    if (!targetSnapshot.exists()) throw new Error("The destination category no longer exists.");
+    const targetProducts = await getDocsFromServer(query(
+      collection(db, "products"),
+      where("categoryId", "==", targetCategoryId)
+    ));
+    nextOrder = targetProducts.docs.reduce((highest, product) =>
+      Math.max(highest, Number(product.data().displayOrder) || 0), 0) + 1;
+    targetAvailable = targetSnapshot.data().active === true
+      && targetSnapshot.data().availability !== "COMING SOON";
+  }
+
+  for (let offset = 0; offset < sourceProducts.docs.length; offset += 450) {
+    const batch = writeBatch(db);
+    for (const product of sourceProducts.docs.slice(offset, offset + 450)) {
+      const data = product.data();
+      batch.update(product.ref, {
+        categoryId: targetCategoryId,
+        displayOrder: nextOrder++,
+        storefrontVisible: isProductStorefrontVisible(data, targetAvailable)
+      });
+    }
+    await batch.commit();
+  }
+
+  const remainingProducts = await getDocsFromServer(query(
+    collection(db, "products"),
+    where("categoryId", "==", categoryId)
+  ));
+  if (!remainingProducts.empty) {
+    throw new Error("Some products still use this category. Refresh and retry after reviewing them.");
+  }
+  await deleteDoc(categoryRef);
+  return { moved: sourceProducts.size };
+}
+
+export async function ensureDefaultMainCategories(isAdmin) {
+  requireAdmin(isAdmin);
+  const snapshot = await getDocsFromServer(collection(db, "categories"));
+  const documents = snapshot.docs.map(item => ({ id: item.id, ref: item.ref, ...item.data() }));
+  const batch = writeBatch(db);
+  let created = 0;
+  let protectedCount = 0;
+  const now = serverTimestamp();
+
+  for (const [index, category] of DEFAULT_MAIN_CATEGORIES.entries()) {
+    const existing = documents.find(item => normalizeCategoryName(item.name) === normalizeCategoryName(category.name));
+    if (existing) {
+      if (existing.isDefault !== true) {
+        batch.update(existing.ref, { isDefault: true, updatedAt: now });
+        protectedCount += 1;
+      }
+      continue;
+    }
+    const reservedIdCollision = documents.find(item => item.id === category.id);
+    if (reservedIdCollision) {
+      throw new Error(`The reserved category ID "${category.id}" is already in use by "${reservedIdCollision.name || "another category"}".`);
+    }
+    batch.set(doc(db, "categories", category.id), {
+      name: category.name,
+      section: "other",
+      availability: "ACTIVE",
+      image: "",
+      description: "",
+      active: true,
+      displayOrder: index + 1,
+      isDefault: true,
+      createdAt: now,
+      updatedAt: now
+    });
+    created += 1;
+  }
+
+  if (created || protectedCount) await batch.commit();
+  return { created, protected: protectedCount };
 }
 
 export async function saveSettings(settings, isAdmin) {
