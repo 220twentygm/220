@@ -19,6 +19,25 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
     }
 
+    function publicStoreAvailable() {
+      return !exists(/databases/$(database)/documents/settings/store)
+        || !('websiteMode' in get(/databases/$(database)/documents/settings/store).data)
+        || get(/databases/$(database)/documents/settings/store).data.websiteMode != 'TESTING';
+    }
+
+    function customerFeaturesAvailable() {
+      return !exists(/databases/$(database)/documents/settings/store)
+        || !('websiteMode' in get(/databases/$(database)/documents/settings/store).data)
+        || get(/databases/$(database)/documents/settings/store).data.websiteMode == 'FULL RELEASE';
+    }
+
+    function publicCategoryAvailable(categoryId) {
+      return exists(/databases/$(database)/documents/categories/$(categoryId))
+        && get(/databases/$(database)/documents/categories/$(categoryId)).data.active == true
+        && (!('availability' in get(/databases/$(database)/documents/categories/$(categoryId)).data)
+          || get(/databases/$(database)/documents/categories/$(categoryId)).data.availability != 'COMING SOON');
+    }
+
     function validOrderItems(items) {
       return items is list
         && items.size() > 0
@@ -53,7 +72,8 @@ service cloud.firestore {
     }
 
     function validOrderRequest() {
-      return hasVerifiedEmail()
+      return customerFeaturesAvailable()
+        && hasVerifiedEmail()
         && request.resource.data.keys().hasAll([
           'customerUid', 'customerEmail', 'customer', 'kind', 'items',
           'status', 'createdAt', 'updatedAt'
@@ -268,8 +288,15 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow read: if isAdmin()
-        || (resource.data.active == true && resource.data.wavePaymentUrl == null);
+      allow get: if isAdmin()
+        || (publicStoreAvailable()
+          && resource.data.storefrontVisible == true
+          && (!('categoryId' in resource.data)
+            || resource.data.categoryId == ''
+            || (resource.data.categoryId is string
+              && publicCategoryAvailable(resource.data.categoryId))));
+      allow list: if (publicStoreAvailable() && resource.data.storefrontVisible == true)
+        || (signedIn() && isAdmin());
       allow create, update, delete: if isAdmin();
     }
 
@@ -319,14 +346,15 @@ service cloud.firestore {
     }
 
     match /categories/{categoryId} {
-      allow read: if isAdmin() || resource.data.active == true;
+      allow read: if isAdmin() || (publicStoreAvailable() && resource.data.active == true);
       allow create, update, delete: if isAdmin();
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
+      allow get: if isAdmin() || (customerFeaturesAvailable() && isOwner(userId));
       allow list: if isAdmin();
-      allow create: if isOwner(userId)
+      allow create: if customerFeaturesAvailable()
+        && isOwner(userId)
         && request.resource.data.uid == userId
         && request.resource.data.keys().hasOnly([
           'uid', 'fullName', 'email', 'phone', 'createdAt', 'updatedAt'
@@ -337,7 +365,8 @@ service cloud.firestore {
         && request.resource.data.phone is string
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
-      allow update: if isOwner(userId)
+      allow update: if customerFeaturesAvailable()
+        && isOwner(userId)
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.email == resource.data.email
         && request.resource.data.fullName is string
@@ -350,8 +379,9 @@ service cloud.firestore {
       allow delete: if isAdmin();
 
       match /savedProducts/{productId} {
-        allow get, list: if isOwner(userId);
-        allow create, update: if isOwner(userId)
+        allow get, list: if isAdmin() || (customerFeaturesAvailable() && isOwner(userId));
+        allow create, update: if customerFeaturesAvailable()
+          && isOwner(userId)
           && request.resource.data.keys().hasOnly(['productId', 'createdAt'])
           && request.resource.data.productId == productId
           && request.resource.data.createdAt == request.time;
@@ -359,8 +389,8 @@ service cloud.firestore {
       }
 
       match /notifications/{notificationId} {
-        allow get: if isOwner(userId) || isAdmin();
-        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && customerFeaturesAvailable() || isAdmin();
+        allow list: if isOwner(userId) && customerFeaturesAvailable();
         allow create: if validNotificationData()
           && (isAdmin()
             || isOwnerOrderSubmissionNotification(userId)
@@ -372,8 +402,9 @@ service cloud.firestore {
       }
 
       match /announcementReads/{announcementId} {
-        allow get, list: if isOwner(userId);
-        allow create, update: if isOwner(userId)
+        allow get, list: if isAdmin() || (isOwner(userId) && customerFeaturesAvailable());
+        allow create, update: if customerFeaturesAvailable()
+          && isOwner(userId)
           && request.resource.data.keys().hasOnly(['announcementId', 'readAt'])
           && request.resource.data.announcementId == announcementId
           && request.resource.data.readAt == request.time
@@ -389,12 +420,15 @@ service cloud.firestore {
     }
 
     match /pushSubscriptions/{subscriptionId} {
-      allow get: if isAdmin() || (hasVerifiedEmail() && resource.data.uid == request.auth.uid);
+      allow get: if isAdmin() || (customerFeaturesAvailable()
+        && hasVerifiedEmail() && resource.data.uid == request.auth.uid);
       allow list: if false;
       allow create: if hasVerifiedEmail()
+        && customerFeaturesAvailable()
         && validPushSubscriptionFields()
         && request.resource.data.createdAt == request.time;
       allow update: if hasVerifiedEmail()
+        && customerFeaturesAvailable()
         && validPushSubscriptionFields()
         && request.resource.data.token == resource.data.token
         && (request.resource.data.uid == resource.data.uid
@@ -414,10 +448,10 @@ service cloud.firestore {
 
     match /deliveries/{orderId} {
       allow get, list: if isAdmin()
-        || (signedIn() && resource.data.driverUid == request.auth.uid);
+        || (customerFeaturesAvailable() && signedIn() && resource.data.driverUid == request.auth.uid);
       allow create: if isAdmin();
       allow update: if isAdmin()
-        || (signedIn()
+        || (customerFeaturesAvailable() && signedIn()
           && resource.data.driverUid == request.auth.uid
           && request.resource.data.driverUid == resource.data.driverUid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -438,10 +472,10 @@ service cloud.firestore {
 
     match /customerDeliveryInfo/{orderId} {
       allow get, list: if isAdmin()
-        || (signedIn() && resource.data.customerUid == request.auth.uid);
+        || (customerFeaturesAvailable() && signedIn() && resource.data.customerUid == request.auth.uid);
       allow create: if isAdmin();
       allow update: if isAdmin()
-        || (signedIn()
+        || (customerFeaturesAvailable() && signedIn()
           && resource.data.driverUid == request.auth.uid
           && request.resource.data.customerUid == resource.data.customerUid
           && request.resource.data.driverUid == resource.data.driverUid
@@ -466,29 +500,32 @@ service cloud.firestore {
 
     match /orderRequests/{requestId} {
       allow get: if isAdmin()
-        || (signedIn() && (resource == null || resource.data.customerUid == request.auth.uid));
+        || (customerFeaturesAvailable() && signedIn()
+          && (resource == null || resource.data.customerUid == request.auth.uid));
       allow list: if isAdmin()
-        || (signedIn() && resource.data.customerUid == request.auth.uid);
+        || (customerFeaturesAvailable() && signedIn() && resource.data.customerUid == request.auth.uid);
       allow create: if validOrderRequest();
       allow update: if isAdmin();
       allow delete: if false;
     }
 
     match /orders/{orderId} {
-      allow get, list: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid);
+      allow get, list: if isAdmin()
+        || (customerFeaturesAvailable() && signedIn() && resource.data.customerUid == request.auth.uid);
       allow create, update: if isAdmin();
       allow delete: if false;
 
       match /amendments/{amendmentId} {
         allow get, list: if isAdmin()
-          || (signedIn()
+          || (customerFeaturesAvailable() && signedIn()
             && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid);
         allow create, update, delete: if false;
       }
     }
 
     match /preorders/{preorderId} {
-      allow get, list: if isAdmin() || (signedIn() && resource.data.customerUid == request.auth.uid);
+      allow get, list: if isAdmin()
+        || (customerFeaturesAvailable() && signedIn() && resource.data.customerUid == request.auth.uid);
       allow create, update, delete: if isAdmin();
     }
 

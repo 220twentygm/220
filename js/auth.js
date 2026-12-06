@@ -67,11 +67,29 @@ export async function loginWithGoogle() {
   return result.user;
 }
 
+export async function loginAdminWithGoogle() {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  const result = await signInWithPopup(auth, provider);
+  const adminSnapshot = await getDoc(doc(db, "admins", result.user.uid));
+  if (!adminSnapshot.exists() || adminSnapshot.data().role !== "admin") {
+    await signOut(auth);
+    throw new Error("Customer sign-in is unavailable in this website mode. Only authorized administrators can sign in.");
+  }
+  return result.user;
+}
+
 export function hasVerifiedCustomerEmail(user) {
   if (!user || user.emailVerified !== true) return false;
   return Boolean(user.email)
     && Array.isArray(user.providerData)
     && user.providerData.some(provider => ["google.com", "password"].includes(provider.providerId));
+}
+
+export async function isAuthorizedAdminAccount(user = auth.currentUser) {
+  if (!firebaseReady || !user) return false;
+  const snapshot = await getDoc(doc(db, "admins", user.uid));
+  return snapshot.exists() && snapshot.data().role === "admin";
 }
 
 export async function sendCustomerVerificationEmail() {

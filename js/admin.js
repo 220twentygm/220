@@ -1,5 +1,6 @@
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
+import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible } from "./admin-tools.js";
 
 function requireAdmin(isAdmin) {
   if (!firebaseReady || !auth.currentUser || !isAdmin) throw new Error("Administrator access is required.");
@@ -60,12 +61,26 @@ export async function saveProduct(product, isAdmin) {
   const paymentUrl = wavePaymentLink(product.wavePaymentUrl);
   const images = Array.isArray(product.images) ? product.images.filter(Boolean).map(image => String(image).trim()) : [];
   if (!images.every(repositoryImagePath)) throw new Error("Use repository image paths such as assets/products/black-hoodie.jpg. Local computer paths and external URLs are not supported.");
+  const categoryId = String(product.categoryId || "");
+  const active = product.active !== false;
+  const comingSoon = product.comingSoon === true;
+  const categorySnapshot = categoryId ? await getDoc(doc(db, "categories", categoryId)) : null;
+  const categoryIsAvailable = !categoryId || (categorySnapshot?.exists()
+    && categorySnapshot.data().active === true
+    && categorySnapshot.data().availability !== "COMING SOON");
+  const storefrontVisible = isProductStorefrontVisible({
+    ...product,
+    active,
+    comingSoon,
+    wavePaymentUrl: null
+  }, categoryIsAvailable);
   const variants = Array.isArray(product.variants) ? product.variants : [];
   const clean = {
     name: String(product.name || "").trim(),
     description: String(product.description || "").trim(),
     price: Number(product.price),
-    categoryId: product.categoryId || "",
+    categoryId,
+    storefrontVisible,
     images,
     variants: variants.map(item => ({
       id: String(item.id || "").trim(),
@@ -75,7 +90,11 @@ export async function saveProduct(product, isAdmin) {
     })),
     sizes: [...new Set(variants.map(item => String(item.size || "").trim()).filter(Boolean))],
     colors: [...new Set(variants.map(item => String(item.color || "").trim()).filter(Boolean))],
-    active: product.active !== false,
+    active,
+    ...(product.displayOrder !== undefined && Number.isInteger(Number(product.displayOrder)) && Number(product.displayOrder) >= 0
+      ? { displayOrder: Number(product.displayOrder) }
+      : {}),
+    comingSoon,
     featured: Boolean(product.featured),
     newArrival: Boolean(product.newArrival),
     preorderEnabled: Boolean(product.preorderEnabled),
@@ -173,6 +192,24 @@ export async function deleteProduct(productId, isAdmin) {
   await batch.commit();
 }
 
+async function updateCategoryProductsAvailability(categoryId, availability) {
+  const productsSnapshot = await getDocsFromServer(query(
+    collection(db, "products"),
+    where("categoryId", "==", categoryId)
+  ));
+  for (let offset = 0; offset < productsSnapshot.docs.length; offset += 450) {
+    const batch = writeBatch(db);
+    for (const product of productsSnapshot.docs.slice(offset, offset + 450)) {
+      const data = product.data();
+      batch.update(product.ref, {
+        storefrontVisible: isProductStorefrontVisible(data, availability === "ACTIVE")
+      });
+    }
+    await batch.commit();
+  }
+  return productsSnapshot.size;
+}
+
 export async function saveCategory(category, isAdmin) {
   requireAdmin(isAdmin);
   const name = String(category.name || "").trim();
@@ -181,21 +218,98 @@ export async function saveCategory(category, isAdmin) {
   if (image && !repositoryImagePath(image)) throw new Error("Use a repository image path such as assets/products/category.jpg.");
   const sections = new Set([
     "men-clothing", "unisex-clothing", "women-clothing",
-    "women-accessories", "women-footwear", "other"
+    "women-accessories", "women-footwear", "accessories", "other"
   ]);
   const section = sections.has(category.section) ? category.section : "other";
+  const availability = ["ACTIVE", "COMING SOON"].includes(category.availability) ? category.availability : "ACTIVE";
   const id = category.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
   const snapshot = await getDoc(doc(db, "categories", id));
-  await setDoc(doc(db, "categories", id), {
+  const categoryData = {
     name,
     section,
+    availability,
     image,
     description: String(category.description || "").trim(),
     active: category.active !== false,
     displayOrder: Number.isInteger(Number(category.displayOrder)) ? Number(category.displayOrder) : 0,
     ...(snapshot.exists() ? {} : { createdAt: serverTimestamp() }),
     updatedAt: serverTimestamp()
-  }, { merge: true });
+  };
+  const productAvailability = categoryData.active && availability !== "COMING SOON" ? "ACTIVE" : "UNAVAILABLE";
+  if (productAvailability === "ACTIVE") {
+    await setDoc(doc(db, "categories", id), categoryData, { merge: true });
+    await updateCategoryProductsAvailability(id, productAvailability);
+  } else {
+    await updateCategoryProductsAvailability(id, productAvailability);
+    await setDoc(doc(db, "categories", id), categoryData, { merge: true });
+  }
+  return id;
+}
+
+export async function syncProductCategoryAvailability(isAdmin) {
+  requireAdmin(isAdmin);
+  const [categoriesSnapshot, productsSnapshot] = await Promise.all([
+    getDocsFromServer(collection(db, "categories")),
+    getDocsFromServer(collection(db, "products"))
+  ]);
+  const categories = new Map(categoriesSnapshot.docs.map(category => [category.id, category.data()]));
+  const updates = productsSnapshot.docs.filter(product => {
+    const data = product.data();
+    const categoryId = String(data.categoryId || "");
+    const category = categories.get(categoryId);
+    const categoryIsAvailable = !categoryId || (category?.active === true && category.availability !== "COMING SOON");
+    const storefrontVisible = isProductStorefrontVisible(data, categoryIsAvailable);
+    return data.storefrontVisible !== storefrontVisible;
+  });
+  for (let offset = 0; offset < updates.length; offset += 450) {
+    const batch = writeBatch(db);
+    for (const product of updates.slice(offset, offset + 450)) {
+      const data = product.data();
+      const categoryId = String(data.categoryId || "");
+      const category = categories.get(categoryId);
+      const categoryIsAvailable = !categoryId || (category?.active === true && category.availability !== "COMING SOON");
+      batch.update(product.ref, { storefrontVisible: isProductStorefrontVisible(data, categoryIsAvailable) });
+    }
+    await batch.commit();
+  }
+  return { updated: updates.length };
+}
+
+export async function organizeProductsByCategory(products, isAdmin) {
+  requireAdmin(isAdmin);
+  const { updates, categories } = buildProductCategoryOrderUpdates(products);
+  for (let offset = 0; offset < updates.length; offset += 450) {
+    const batch = writeBatch(db);
+    for (const item of updates.slice(offset, offset + 450)) {
+      batch.update(doc(db, "products", item.id), { displayOrder: item.displayOrder });
+    }
+    await batch.commit();
+  }
+  return { updated: updates.length, categories };
+}
+
+export async function saveHomepageCustomization(changes = {}, isAdmin) {
+  requireAdmin(isAdmin);
+  const homepage = {};
+  if (Object.prototype.hasOwnProperty.call(changes, "heroImage")) {
+    homepage.heroImage = homepageImageReference(changes.heroImage);
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, "trendingProductIds")) {
+    const ids = [...new Set((Array.isArray(changes.trendingProductIds) ? changes.trendingProductIds : [])
+      .map(value => String(value || "").trim()).filter(Boolean))];
+    if (ids.length > 100 || ids.some(id => id.length > 150 || id.includes("/"))) {
+      throw new Error("Choose no more than 100 valid trending products.");
+    }
+    homepage.trendingProductIds = ids;
+  }
+  if (!Object.keys(homepage).length) throw new Error("No homepage customization changes were provided.");
+  await setDoc(doc(db, "settings", "store"), { homepage, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+export async function saveWebsiteMode(mode, isAdmin) {
+  requireAdmin(isAdmin);
+  if (!["TESTING", "BETA", "FULL RELEASE"].includes(mode)) throw new Error("Choose a valid website mode.");
+  await setDoc(doc(db, "settings", "store"), { websiteMode: mode, updatedAt: serverTimestamp() }, { merge: true });
 }
 
 export async function saveDeliverySettings(settings, isAdmin) {
@@ -289,6 +403,7 @@ export async function archiveOrder(orderId, archived, isAdmin) {
 
 export async function removeCategory(categoryId, isAdmin) {
   requireAdmin(isAdmin);
+  await updateCategoryProductsAvailability(categoryId, "UNAVAILABLE");
   await deleteDoc(doc(db, "categories", categoryId));
 }
 

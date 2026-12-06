@@ -122,6 +122,25 @@ async function isAdmin(uid) {
   return admin.exists && admin.data().role === "admin";
 }
 
+async function requireCustomerFeatures(uid) {
+  if (await isAdmin(uid)) return;
+  const settings = await db.doc("settings/store").get();
+  const mode = settings.exists ? settings.data().websiteMode || "FULL RELEASE" : "FULL RELEASE";
+  if (mode !== "FULL RELEASE") {
+    throw new HttpsError("failed-precondition", "Customer account and ordering features are unavailable in this website mode.");
+  }
+}
+
+function productCategoryAvailable(product, categorySnapshot) {
+  if (product.comingSoon === true) return false;
+  const categoryId = product.categoryId || "";
+  if (!categoryId) return true;
+  if (typeof categoryId !== "string" || !/^[A-Za-z0-9_-]{1,150}$/.test(categoryId)) return false;
+  if (!categorySnapshot?.exists) return false;
+  const category = categorySnapshot.data();
+  return category.active === true && category.availability !== "COMING SOON";
+}
+
 async function waveApiRequest(path, { method = "GET", body, timeoutMs = 8000 } = {}) {
   const apiKey = WAVE_API_KEY.value();
   if (!apiKey) throw new HttpsError("failed-precondition", "Wave Checkout is not configured for this store.");
@@ -344,6 +363,7 @@ async function fetchVerifiedWaveSession(sessionId) {
 
 exports.createOrder = onCall(async request => {
   const uid = await requireVerifiedUser(request);
+  await requireCustomerFeatures(uid);
   const customer = validateCustomer(request.data?.customer);
   const requested = validateItems(request.data?.items);
   const requestId = String(request.data?.requestId || "");
@@ -404,6 +424,13 @@ exports.createOrder = onCall(async request => {
     }
     const refs = requested.map(item => db.doc(`products/${item.productId}`));
     const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+    const categoryRefs = snapshots.map(snapshot => {
+      const categoryId = snapshot.exists ? snapshot.data().categoryId : "";
+      return typeof categoryId === "string" && /^[A-Za-z0-9_-]{1,150}$/.test(categoryId)
+        ? db.doc(`categories/${categoryId}`)
+        : null;
+    });
+    const categorySnapshots = await Promise.all(categoryRefs.map(ref => ref ? transaction.get(ref) : null));
     let total = 0;
     const lineItems = [];
     const updatedProducts = new Map();
@@ -413,6 +440,9 @@ exports.createOrder = onCall(async request => {
       if (!snapshot.exists) throw new HttpsError("failed-precondition", "A product in your bag is no longer available.");
       const product = snapshot.data();
       if (product.active !== true) throw new HttpsError("failed-precondition", `${product.name || "A product"} is unavailable.`);
+      if (!productCategoryAvailable(product, categorySnapshots[index])) {
+        throw new HttpsError("failed-precondition", `${product.name || "A product"} is not available in its category.`);
+      }
       if (product.preorderEnabled === true) throw new HttpsError("failed-precondition", `${product.name || "A product"} is accepting pre-order requests only.`);
       const currentProduct = updatedProducts.get(snapshot.id) || { ...product, variants: Array.isArray(product.variants) ? product.variants.map(item => ({ ...item })) : [] };
       const variants = currentProduct.variants;
@@ -491,6 +521,7 @@ exports.createOrder = onCall(async request => {
 
 exports.createPreorder = onCall(async request => {
   const uid = await requireVerifiedUser(request);
+  await requireCustomerFeatures(uid);
   const customer = validateCustomer(request.data?.customer);
   const requested = validateItems(request.data?.items);
   const requestId = String(request.data?.requestId || "");
@@ -508,13 +539,21 @@ exports.createPreorder = onCall(async request => {
     }
     const productRefs = requested.map(item => db.doc(`products/${item.productId}`));
     const snapshots = await Promise.all(productRefs.map(ref => transaction.get(ref)));
+    const categoryRefs = snapshots.map(snapshot => {
+      const categoryId = snapshot.exists ? snapshot.data().categoryId : "";
+      return typeof categoryId === "string" && /^[A-Za-z0-9_-]{1,150}$/.test(categoryId)
+        ? db.doc(`categories/${categoryId}`)
+        : null;
+    });
+    const categorySnapshots = await Promise.all(categoryRefs.map(ref => ref ? transaction.get(ref) : null));
     const lines = [];
     const reservedByProduct = new Map();
     for (let index = 0; index < requested.length; index += 1) {
       const req = requested[index];
       const snapshot = snapshots[index];
       const product = snapshot.data();
-      if (!snapshot.exists || product.active !== true || product.preorderEnabled !== true) {
+      if (!snapshot.exists || product.active !== true || product.preorderEnabled !== true
+        || !productCategoryAvailable(product, categorySnapshots[index])) {
         throw new HttpsError("failed-precondition", "A product in your request is not accepting pre-orders.");
       }
       const variant = (product.variants || []).find(item => item.id === req.variantId);
@@ -736,6 +775,7 @@ exports.setPreorderStatus = onCall(async request => {
 
 exports.createWaveCheckoutSession = onCall({ secrets: [WAVE_API_KEY] }, async request => {
   const uid = await requireVerifiedUser(request);
+  await requireCustomerFeatures(uid);
   const orderId = String(request.data?.orderId || "");
   if (!/^[A-Za-z0-9_-]{1,150}$/.test(orderId)) {
     throw new HttpsError("invalid-argument", "Order ID is invalid.");
@@ -752,6 +792,7 @@ exports.createWaveCheckoutSession = onCall({ secrets: [WAVE_API_KEY] }, async re
 
 exports.verifyWavePayment = onCall({ secrets: [WAVE_API_KEY] }, async request => {
   const uid = await requireVerifiedUser(request);
+  await requireCustomerFeatures(uid);
   const orderId = String(request.data?.orderId || "");
   if (!/^[A-Za-z0-9_-]{1,150}$/.test(orderId)) {
     throw new HttpsError("invalid-argument", "Order ID is invalid.");

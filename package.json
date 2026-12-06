@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:push-worker": "node --test worker/test/push-worker.test.js",
+    "test:admin-features": "node --test js/admin-tools.test.js",
     "test:wave": "node functions/test/wave-verification.cjs",
     "test:firebase": "firebase emulators:exec --project demo-twotwenty --only auth,firestore,functions \"node functions/test/emulator-smoke.cjs\""
   },

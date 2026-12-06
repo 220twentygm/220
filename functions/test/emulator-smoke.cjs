@@ -78,6 +78,30 @@ async function commitFirestoreDocument(firestoreApi, path, fields, serverTimesta
   });
 }
 
+async function queryProducts(firestoreApi, filters, token) {
+  const structuredQuery = { from: [{ collectionId: "products" }] };
+  if (filters.length) {
+    structuredQuery.where = {
+      compositeFilter: {
+        op: "AND",
+        filters: filters.map(([fieldPath, op, value]) => ({
+          fieldFilter: { field: { fieldPath }, op, value }
+        }))
+      }
+    };
+  }
+  const response = await fetch(`${firestoreApi}:runQuery`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({ structuredQuery })
+  });
+  const body = await response.text();
+  return { response, body, results: response.ok ? JSON.parse(body) : [] };
+}
+
 function variantFields(stock) {
   return {
     arrayValue: {
@@ -140,7 +164,8 @@ async function main() {
     name: "Smoke Product",
     description: "Local emulator test product",
     price: 20,
-    categoryId: "test",
+    categoryId: "smoke-category",
+    storefrontVisible: true,
     images: [],
     active: true,
     wavePaymentUrl: null,
@@ -158,6 +183,14 @@ async function main() {
   });
   await db.doc("products/inactive-product").set({ name: "Inactive", active: false });
   await db.doc("categories/smoke-category").set({ name: "Visible category", active: true });
+  await db.doc("categories/smoke-coming-soon").set({ name: "Coming soon category", active: true, availability: "COMING SOON" });
+  await db.doc("products/coming-soon-product").set({
+    name: "Coming Soon Product",
+    active: true,
+    categoryId: "smoke-coming-soon",
+    storefrontVisible: false,
+    wavePaymentUrl: null
+  });
   await db.doc("categories/inactive-category").set({ name: "Inactive category", active: false });
   await callFunction("saveDeliverySettings", {
     deliveryWhatsAppNumber: "+2201234567",
@@ -243,8 +276,60 @@ async function main() {
   assert.equal(publicProduct.status, 200, "public reads can access active products");
   const hiddenProduct = await fetch(`${firestoreApi}/products/inactive-product`);
   assert.equal(hiddenProduct.status, 403, "public reads cannot access inactive products");
+  assert.equal((await fetch(`${firestoreApi}/products/coming-soon-product`)).status, 403, "customers cannot directly read products assigned to coming-soon categories");
   assert.equal((await fetch(`${firestoreApi}/categories/smoke-category`)).status, 200, "public reads can access active categories");
+  assert.equal((await fetch(`${firestoreApi}/categories/smoke-coming-soon`)).status, 200, "customers can see a category marked coming soon");
+  const productQueryFilters = [["storefrontVisible", "EQUAL", { booleanValue: true }]];
+  const broadProductQuery = await queryProducts(firestoreApi, []);
+  assert.equal(broadProductQuery.response.status, 403, "broad product queries cannot bypass coming-soon category restrictions");
+  const visibleCategoryQuery = await queryProducts(firestoreApi, productQueryFilters, customer.idToken);
+  assert.equal(visibleCategoryQuery.response.status, 200, `customers can query products in an active category: ${visibleCategoryQuery.body}`);
+  assert.ok(visibleCategoryQuery.results.some(result => result.document?.name.endsWith("/products/smoke-product")), JSON.stringify(visibleCategoryQuery.results));
+  const unavailableCategoryQuery = await queryProducts(firestoreApi, [
+    ["storefrontVisible", "EQUAL", { booleanValue: true }],
+    ["categoryId", "EQUAL", { stringValue: "smoke-coming-soon" }]
+  ]);
+  assert.equal(unavailableCategoryQuery.response.status, 200, "the restricted catalogue query remains usable");
+  assert.equal(unavailableCategoryQuery.results.filter(result => result.document).length, 0, "coming-soon products are excluded from public catalogue queries");
+  await db.doc("products/smoke-product").update({ categoryId: "smoke-coming-soon" });
+  await assert.rejects(
+    callFunction("createOrder", {
+      customer: { name: "Smoke Customer", email: customer.email, phone: "+2201234567", deliveryRequired: false },
+      paymentMethod: "Test method",
+      requestId: "category-order-smoke-0001",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /not available in its category/
+  );
+  await db.doc("products/smoke-product").update({ categoryId: "smoke-category", comingSoon: true, preorderEnabled: true });
+  await assert.rejects(
+    callFunction("createPreorder", {
+      customer: { name: "Smoke Customer", email: customer.email, phone: "+2201234567", deliveryRequired: false },
+      requestId: "product-coming-soon-smoke-0001",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /not accepting pre-orders/
+  );
+  await db.doc("products/smoke-product").update({ comingSoon: false, preorderEnabled: false });
   assert.equal((await fetch(`${firestoreApi}/categories/inactive-category`)).status, 403, "public reads cannot access inactive categories");
+  await db.doc("settings/store").update({ websiteMode: "TESTING" });
+  assert.equal((await fetch(`${firestoreApi}/products/smoke-product`)).status, 403, "TESTING mode blocks direct public product reads");
+  assert.equal((await fetch(`${firestoreApi}/categories/smoke-category`)).status, 403, "TESTING mode blocks public category reads");
+  assert.equal((await queryProducts(firestoreApi, productQueryFilters)).response.status, 403, "TESTING mode blocks public product queries");
+  const adminCatalogueQuery = await queryProducts(firestoreApi, productQueryFilters, adminUser.idToken);
+  assert.equal(adminCatalogueQuery.response.status, 200, "admins retain product query access in TESTING mode");
+  assert.equal((await queryProducts(firestoreApi, [], adminUser.idToken)).response.status, 200, "admins can list all products in TESTING mode");
+  assert.equal((await fetch(`${firestoreApi}/products/smoke-product`, {
+    headers: { authorization: `Bearer ${adminUser.idToken}` }
+  })).status, 200, "admins retain product access in TESTING mode");
+  await assert.rejects(callFunction("createOrder", {}, customer.idToken), /unavailable in this website mode/);
+  await db.doc("settings/store").update({ websiteMode: "FULL RELEASE" });
+  await db.doc("settings/store").update({ websiteMode: "BETA" });
+  assert.equal((await fetch(`${firestoreApi}/users/${customer.localId}`, {
+    headers: { authorization: `Bearer ${customer.idToken}` }
+  })).status, 403, "customers cannot access account profiles during BETA");
+  await assert.rejects(callFunction("createPreorder", {}, customer.idToken), /unavailable in this website mode/);
+  await db.doc("settings/store").update({ websiteMode: "FULL RELEASE" });
   assert.equal((await fetch(`${firestoreApi}/settings/store`)).status, 200, "store settings are public-readable");
   assert.equal((await fetch(`${firestoreApi}/settings/internal`)).status, 403, "public reads cannot access non-public settings");
   assert.equal((await fetch(`${firestoreApi}/emailVerificationChallenges/${unverifiedCustomer.localId}`, {
