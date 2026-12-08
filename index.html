@@ -28,7 +28,7 @@
     <div id="initial-loader" role="status" aria-live="polite">
       <div class="initial-loader-content"><span class="initial-loader-brand">TWO TWENTY</span><span class="initial-loader-motto">DIALED IN.</span><span class="initial-loader-spinner" aria-hidden="true"></span><span class="initial-loader-wait">Please wait</span><span class="visually-hidden">Loading the Two Twenty store</span></div>
     </div>
-    <div id="announcement" class="announcement">220 — THE GAMBIA, DIALED IN.</div>
+    <div id="announcement" class="announcement" aria-live="polite"></div>
     <header class="site-header">
       <button id="menu-button" class="icon-button mobile-menu-button" aria-label="Open menu" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -55,12 +55,13 @@
     </header>
     <div id="top-social-links" class="top-social-links" aria-label="Connect with Two Twenty"></div>
     <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" hidden></nav>
+    <button id="back-button" class="page-back-button" type="button" data-action="go-back" hidden><span aria-hidden="true">←</span> Back</button>
     <main id="app" tabindex="-1">
       <section class="page-shell bootstrap-fallback"><div class="empty-state"><p class="section-kicker">DIALED IN.</p><h1>The store could not start.</h1><p>Check your connection and refresh the page to try again.</p><a class="button button-outline" href="">Refresh page</a></div></section>
     </main>
     <footer id="site-footer" class="site-footer">
       <div class="footer-main">
-        <div><a class="brand footer-brand" href="#home"><span class="brand-name">TWO TWENTY</span><span class="brand-motto">DIALED IN.</span></a><p>Rooted in The Gambia. Made to move with you.</p><div id="social-links" class="social-links" aria-label="Social media"><a href="https://www.instagram.com/2twenty.gm?utm_source=qr&amp;bqrl=cnNtbnZhc2ZrZnVh" target="_blank" rel="noopener noreferrer">Instagram ↗</a><button class="social-link-disabled" type="button" disabled>WhatsApp<small>Coming soon</small></button><button class="social-link-disabled" type="button" disabled>TikTok<small>Coming soon</small></button></div></div>
+        <div><a class="brand footer-brand" href="#home"><span class="brand-name">TWO TWENTY</span><span class="brand-motto">DIALED IN.</span></a><p>Rooted in The Gambia. Made to move with you.</p><div id="social-links" class="social-links" aria-label="Social media"></div></div>
         <div class="footer-links"><a href="#shop">Shop</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a><a href="#account">Your account</a><a id="admin-footer-nav" href="#admin" hidden>Admin</a></div>
         <div class="footer-note">220 is The Gambia's international dialing code.<br>Our number. Our point of view.</div>
       </div>

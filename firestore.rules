@@ -13,6 +13,11 @@ service cloud.firestore {
       return signedIn() && request.auth.token.email_verified == true;
     }
 
+    function validGambianPhone(phone) {
+      return phone is string
+        && (phone == '' || phone.matches('^\\+220(87|86|83|89)[0-9]{5}$'));
+    }
+
     function isAdmin() {
       return signedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
@@ -98,9 +103,9 @@ service cloud.firestore {
         && request.resource.data.customer.name.size() > 0
         && request.resource.data.customer.name.size() <= 160
         && request.resource.data.customer.email == request.auth.token.email
-        && request.resource.data.customer.phone is string
         && request.resource.data.customer.phone.size() > 0
         && request.resource.data.customer.phone.size() <= 40
+        && validGambianPhone(request.resource.data.customer.phone)
         && request.resource.data.customer.address is string
         && request.resource.data.customer.address.size() <= 500
         && request.resource.data.customer.note is string
@@ -370,7 +375,7 @@ service cloud.firestore {
         && request.resource.data.fullName is string
         && request.resource.data.fullName.size() > 0
         && request.resource.data.email == request.auth.token.email
-        && request.resource.data.phone is string
+        && validGambianPhone(request.resource.data.phone)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
       allow update: if customerFeaturesAvailable()
@@ -379,7 +384,7 @@ service cloud.firestore {
         && request.resource.data.email == resource.data.email
         && request.resource.data.fullName is string
         && request.resource.data.fullName.size() > 0
-        && request.resource.data.phone is string
+        && validGambianPhone(request.resource.data.phone)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'fullName', 'phone', 'updatedAt'
         ])
@@ -554,7 +559,7 @@ service cloud.firestore {
         && request.resource.data.fullName.size() > 0
         && request.resource.data.fullName.size() <= 120
         && request.resource.data.whatsappNumber is string
-        && request.resource.data.whatsappNumber.matches('^\\+[1-9][0-9]{7,14}$')
+        && request.resource.data.whatsappNumber.matches('^\\+220(87|86|83|89)[0-9]{5}$')
         && request.resource.data.active is bool
         && request.resource.data.updatedAt == request.time
         && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is timestamp);

@@ -194,7 +194,7 @@ async function main() {
   });
   await db.doc("categories/inactive-category").set({ name: "Inactive category", active: false });
   await callFunction("saveDeliverySettings", {
-    deliveryWhatsAppNumber: "+2201234567",
+    deliveryWhatsAppNumber: "+2208712345",
     deliveryFee: 5,
     deliveryInstructions: "",
     deliveryZones: [],
@@ -268,7 +268,7 @@ async function main() {
     uid: unverifiedCustomer.localId,
     fullName: "Unverified Customer",
     email: unverifiedCustomer.email,
-    phone: "5550100",
+    phone: "+2208712345",
     emailVerified: false,
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp()
@@ -317,6 +317,15 @@ async function main() {
   const visibleCategoryQuery = await queryProducts(firestoreApi, productQueryFilters, customer.idToken);
   assert.equal(visibleCategoryQuery.response.status, 200, `customers can query products in an active category: ${visibleCategoryQuery.body}`);
   assert.ok(visibleCategoryQuery.results.some(result => result.document?.name.endsWith("/products/smoke-product")), JSON.stringify(visibleCategoryQuery.results));
+  await assert.rejects(
+    callFunction("createOrder", {
+      customer: { name: "Smoke Customer", email: customer.email, phone: "+2201234567", deliveryRequired: false },
+      paymentMethod: "Test method",
+      requestId: "invalid-phone-smoke-0001",
+      items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
+    }, customer.idToken),
+    /Gambian phone number/
+  );
   const unavailableCategoryQuery = await queryProducts(firestoreApi, [
     ["storefrontVisible", "EQUAL", { booleanValue: true }],
     ["categoryId", "EQUAL", { stringValue: "smoke-coming-soon" }]
@@ -326,7 +335,7 @@ async function main() {
   await db.doc("products/smoke-product").update({ categoryId: "smoke-coming-soon" });
   await assert.rejects(
     callFunction("createOrder", {
-      customer: { name: "Smoke Customer", email: customer.email, phone: "+2201234567", deliveryRequired: false },
+      customer: { name: "Smoke Customer", email: customer.email, phone: "+2208712345", deliveryRequired: false },
       paymentMethod: "Test method",
       requestId: "category-order-smoke-0001",
       items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
@@ -336,7 +345,7 @@ async function main() {
   await db.doc("products/smoke-product").update({ categoryId: "smoke-category", comingSoon: true, preorderEnabled: true });
   await assert.rejects(
     callFunction("createPreorder", {
-      customer: { name: "Smoke Customer", email: customer.email, phone: "+2201234567", deliveryRequired: false },
+      customer: { name: "Smoke Customer", email: customer.email, phone: "+2208712345", deliveryRequired: false },
       requestId: "product-coming-soon-smoke-0001",
       items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
     }, customer.idToken),
@@ -367,6 +376,33 @@ async function main() {
   assert.equal((await fetch(`${firestoreApi}/emailVerificationChallenges/${unverifiedCustomer.localId}`, {
     headers: { authorization: `Bearer ${unverifiedCustomer.idToken}` }
   })).status, 403, "customers cannot read legacy email challenge records");
+  const validCustomerProfile = await commitFirestoreDocument(
+    firestoreApi,
+    `users/${customer.localId}`,
+    {
+      uid: { stringValue: customer.localId },
+      fullName: { stringValue: "Smoke Customer" },
+      email: { stringValue: customer.email },
+      phone: { stringValue: "+2208712345" }
+    },
+    ["createdAt", "updatedAt"],
+    customer.idToken,
+    true
+  );
+  assert.equal(validCustomerProfile.status, 200, "customers can save profiles with a valid Gambian phone number");
+  const invalidCustomerPhone = await commitFirestoreDocument(
+    firestoreApi,
+    `users/${customer.localId}`,
+    {
+      uid: { stringValue: customer.localId },
+      fullName: { stringValue: "Smoke Customer" },
+      email: { stringValue: customer.email },
+      phone: { stringValue: "5550100" }
+    },
+    ["updatedAt"],
+    customer.idToken
+  );
+  assert.equal(invalidCustomerPhone.status, 403, "customer profiles reject phone numbers without a supported Gambian carrier");
   const forgedEmailVerification = await fetch(`${firestoreApi}/users/${unverifiedCustomer.localId}?updateMask.fieldPaths=emailVerified`, {
     method: "PATCH",
     headers: { "content-type": "application/json", authorization: `Bearer ${unverifiedCustomer.idToken}` },
@@ -388,7 +424,7 @@ async function main() {
   const forbiddenSettingsWrite = await fetch(`${firestoreApi}/settings/store`, {
     method: "PATCH",
     headers: { "content-type": "application/json", authorization: `Bearer ${customer.idToken}` },
-    body: JSON.stringify({ fields: { deliverySettings: { mapValue: { fields: { deliveryWhatsAppNumber: { stringValue: "+2201234567" } } } } } })
+    body: JSON.stringify({ fields: { deliverySettings: { mapValue: { fields: { deliveryWhatsAppNumber: { stringValue: "+2208712345" } } } } } })
   });
   assert.equal(forbiddenSettingsWrite.status, 403, "customers cannot change the delivery WhatsApp setting");
   assert.equal((await fetch(`${firestoreApi}/deliveryAgents/${deliveryAgent.localId}`, {
@@ -396,7 +432,7 @@ async function main() {
   })).status, 403, "customers cannot read delivery-agent authorization records");
   await assert.rejects(
     callFunction("saveDeliverySettings", {
-      deliveryWhatsAppNumber: "+2201234567",
+      deliveryWhatsAppNumber: "+2208712345",
       deliveryFee: 5,
       deliveryZones: [],
       deliveryAgentUid: deliveryAgent.localId,
@@ -406,7 +442,7 @@ async function main() {
   );
   await assert.rejects(
     callFunction("saveDeliverySettings", {
-      deliveryWhatsAppNumber: "+2201234567",
+      deliveryWhatsAppNumber: "+2208712345",
       deliveryFee: 5,
       deliveryZones: [],
       deliveryAgentUid: deliveryAgent.localId,
@@ -490,7 +526,7 @@ async function main() {
   const requestId = "smoke-order-request-0001";
   const orderData = {
     requestId,
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+    customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address" },
     paymentMethod: "Test method",
     items: [{ productId: "smoke-product", variantId: "m-black", quantity: 2 }],
     products: [{ productId: "smoke-product", productPrice: 0, quantity: 2 }],
@@ -600,18 +636,22 @@ async function main() {
   await db.doc("products/smoke-product").update({ wavePaymentUrl: FieldValue.delete() });
   await db.doc("products/smoke-product-two").delete();
   await assert.rejects(
-    callFunction("amendOrder", { orderId: first.orderId, reason: "Unauthorized change", changes: { customerPhone: "5550101" } }, customer.idToken),
+    callFunction("amendOrder", { orderId: first.orderId, reason: "Unauthorized change", changes: { customerPhone: "+2208712346" } }, customer.idToken),
     /administrator/
+  );
+  await assert.rejects(
+    callFunction("amendOrder", { orderId: first.orderId, reason: "Invalid phone", changes: { customerPhone: "5550101" } }, adminUser.idToken),
+    /customerPhone is invalid/
   );
 
   const amendment = await callFunction("amendOrder", {
     orderId: first.orderId,
     reason: "Customer corrected phone",
-    changes: { customerPhone: "5550101", customerNote: "Call on arrival" }
+    changes: { customerPhone: "+2208712346", customerNote: "Call on arrival" }
   }, adminUser.idToken);
   const amendedOrder = (await db.doc(`orders/${first.orderId}`).get()).data();
-  assert.equal(amendedOrder.customerPhone, "5550100", "amendments preserve original order fields");
-  assert.equal(amendedOrder.activeAmendment.changes.customerPhone, "5550101");
+  assert.equal(amendedOrder.customerPhone, "+2208712345", "amendments preserve original order fields");
+  assert.equal(amendedOrder.activeAmendment.changes.customerPhone, "+2208712346");
   assert.equal(amendedOrder.total, 45, "customer-detail amendments cannot change the order total");
   assert.equal(amendedOrder.amendmentHistory.length, 1, "approved amendments are retained in the order history");
   const amendmentAudit = await fetch(`${firestoreApi}/orders/${first.orderId}/amendments/${amendment.amendmentId}`, {
@@ -645,12 +685,12 @@ async function main() {
   await callFunction("amendOrder", {
     orderId: "paid-original-order",
     reason: "Customer corrected delivery phone",
-    changes: { customerPhone: "5550199" }
+    changes: { customerPhone: "+2208712347" }
   }, adminUser.idToken);
   const amendedPaidOrder = (await db.doc("orders/paid-original-order").get()).data();
   assert.deepEqual(amendedPaidOrder.originalPaidOrder, immutablePaidSnapshot, "amending customer details preserves the original paid snapshot");
   assert.equal(amendedPaidOrder.customerPhone, undefined, "amendments do not overwrite original paid-order fields");
-  assert.equal(amendedPaidOrder.activeAmendment.changes.customerPhone, "5550199");
+  assert.equal(amendedPaidOrder.activeAmendment.changes.customerPhone, "+2208712347");
 
   await callFunction("setOrderStatus", { orderId: first.orderId, status: "Confirmed" }, adminUser.idToken);
   const afterConfirmation = await db.doc("products/smoke-product").get();
@@ -667,7 +707,7 @@ async function main() {
   assert.equal(savedOrder.data().paymentStatus, "Unpaid");
   const pickup = await callFunction("createOrder", {
     requestId: "smoke-pickup-request-0001",
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "", deliveryRequired: false },
+    customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "", deliveryRequired: false },
     paymentMethod: "Test method",
     items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
   }, customer.idToken);
@@ -681,7 +721,7 @@ async function main() {
   assert.equal((await db.doc("products/smoke-product").get()).data().variants[0].stock, 3, "cancelling pickup restores stock");
   await db.doc("settings/store").update({
     deliverySettings: {
-      deliveryWhatsAppNumber: "+2201234567",
+      deliveryWhatsAppNumber: "+2208712345",
       deliveryFee: 5,
       instructions: "",
       zones: [{ name: "Banjul", fee: 12.5 }],
@@ -691,7 +731,7 @@ async function main() {
   });
   const zoneOrder = await callFunction("createOrder", {
     requestId: "smoke-order-zone-fee-0001",
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address", deliveryRequired: true, deliveryZone: "Banjul" },
+    customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address", deliveryRequired: true, deliveryZone: "Banjul" },
     paymentMethod: "Test method",
     items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
   }, customer.idToken);
@@ -706,7 +746,7 @@ async function main() {
   await assert.rejects(
     callFunction("createOrder", {
       requestId: "smoke-order-invalid-zone-0001",
-      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address", deliveryRequired: true, deliveryZone: "Unknown" },
+      customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address", deliveryRequired: true, deliveryZone: "Unknown" },
       paymentMethod: "Test method",
       items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
     }, customer.idToken),
@@ -733,7 +773,7 @@ async function main() {
   );
   await db.doc("settings/store").update({
     deliverySettings: {
-      deliveryWhatsAppNumber: "+2201234567",
+      deliveryWhatsAppNumber: "+2208712345",
       deliveryFee: 5,
       instructions: "",
       zones: [],
@@ -754,7 +794,7 @@ async function main() {
   await assert.rejects(
     callFunction("createOrder", {
       requestId: "smoke-order-no-whatsapp-link",
-      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+      customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address" },
       paymentMethod: "WhatsApp",
       items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
     }, customer.idToken),
@@ -768,7 +808,7 @@ async function main() {
   await db.doc("orders/legacy-order").set({
     orderId: "legacy-order",
     customerUid: customer.localId,
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+    customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address" },
     items: [{ productId: "smoke-product", variantId: "m-black", size: "M", color: "Black", quantity: 1, price: 20 }],
     subtotal: 20,
     status: "received"
@@ -782,7 +822,7 @@ async function main() {
   await assert.rejects(
     callFunction("createOrder", {
       requestId: "smoke-order-preorder-only-0001",
-      customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+      customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address" },
       paymentMethod: "Test method",
       items: [{ productId: "smoke-product", variantId: "m-black", quantity: 1 }]
     }, customer.idToken),
@@ -790,7 +830,7 @@ async function main() {
   );
   const preorderData = {
     requestId: "smoke-preorder-request-0001",
-    customer: { name: "Test Customer", email: customer.email, phone: "5550100", address: "Test address" },
+    customer: { name: "Test Customer", email: customer.email, phone: "+2208712345", address: "Test address" },
     items: [{ productId: "smoke-product", variantId: "m-black", quantity: 2 }]
   };
   const preorderResult = await callFunction("createPreorder", preorderData, customer.idToken);

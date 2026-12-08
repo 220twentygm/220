@@ -79,8 +79,9 @@ function validateCustomer(customer) {
     deliveryMethod: deliveryRequired ? "Delivery" : "Pickup",
     deliveryZone: deliveryRequired ? String(customer?.deliveryZone || "").trim().slice(0, 120) : ""
   };
-  if (result.name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.email) || (deliveryRequired && result.address.length < 5)) {
-    throw new HttpsError("invalid-argument", "Provide a valid name, email, and delivery address when delivery is selected.");
+  if (result.name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.email)
+    || !isValidGambianPhone(result.phone) || (deliveryRequired && result.address.length < 5)) {
+    throw new HttpsError("invalid-argument", "Provide a valid name, email, Gambian phone number, and delivery address when delivery is selected.");
   }
   return result;
 }
@@ -113,8 +114,8 @@ function isHttpsLink(value) {
   catch { return false; }
 }
 
-function validateE164(phone) {
-  return /^\+[1-9]\d{7,14}$/.test(phone);
+function isValidGambianPhone(phone) {
+  return /^\+220(?:87|86|83|89)\d{5}$/.test(phone);
 }
 
 async function isAdmin(uid) {
@@ -930,8 +931,8 @@ exports.saveDeliverySettings = onCall(async request => {
   await requireAdmin(uid);
   await requireVerifiedUser(request);
   const phone = String(request.data?.deliveryWhatsAppNumber || "").trim();
-  if (!validateE164(phone)) {
-    throw new HttpsError("invalid-argument", "Enter the delivery WhatsApp number in international E.164 format.");
+  if (!isValidGambianPhone(phone)) {
+    throw new HttpsError("invalid-argument", "Choose an approved Gambian mobile network and enter its five-digit subscriber number.");
   }
   const zones = Array.isArray(request.data?.deliveryZones) ? request.data.deliveryZones.map(zone => ({
     name: String(zone?.name || "").trim(),
@@ -1024,7 +1025,8 @@ exports.amendOrder = onCall(async request => {
     const limit = field === "deliveryAddress" || field === "customerNote" ? 1000 : field === "customerEmail" ? 254 : field === "customerPhone" ? 50 : 120;
     if (value.length > limit
       || (field === "customerName" && value.length < 2)
-      || (field === "customerEmail" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))) {
+      || (field === "customerEmail" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
+      || (field === "customerPhone" && value && !isValidGambianPhone(value))) {
       throw new HttpsError("invalid-argument", `The amended ${field} is invalid.`);
     }
     changes[field] = value;

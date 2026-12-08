@@ -3,6 +3,7 @@ import { watchAuth, registerCustomer, loginCustomer, loginWithGoogle, loginAdmin
 import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, removeCartItems, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
+import { gambianPhoneFromForm, gambianPhoneInput } from "./gambian-phone.js";
 import { saveProduct, deleteProduct, saveCategory, removeCategory, ensureDefaultMainCategories, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
 import { DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory } from "./admin-tools.js";
 import { beginLoading, withLoading } from "./loading.js";
@@ -12,7 +13,7 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
-const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminCategorySelection: "", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
+const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, settingsLoadedFromServer: false, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminCategorySelection: "", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 Object.assign(state, { adminCustomers: [], analyticsPeriod: "all", trendingDraft: null, trendingSearch: "" });
 state.adminLoads.customers = false;
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
@@ -217,6 +218,7 @@ function card(product) {
 }
 
 function renderSocialLinks() {
+  if (!state.settingsLoadedFromServer) return;
   const links = [
     { label: "WhatsApp", url: secureExternalLink(state.settings.store?.socialLinks?.whatsappUrl), icon: '<circle cx="12" cy="12" r="9"/><path d="m8 7 2 4-1 1c1 2 2 3 4 4l1-1 4 2-1 2c-1 1-3 1-5 0-4-2-7-5-8-9-1-2 0-4 1-4z"/>' },
     { label: "TikTok", url: secureExternalLink(state.settings.store?.socialLinks?.tiktokUrl), icon: '<path d="M14 4v11.2a3.8 3.8 0 1 1-3-3.7"/><path d="M14 4c.5 3 2.2 4.7 5 5"/>' },
@@ -502,7 +504,7 @@ function authModal(mode = "signin") {
   const title = restricted && mode === "signin" ? "Administrator sign in" : mode === "reset" ? "Reset password" : isRegister ? "Create your account" : "Welcome back";
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Two Twenty account</p><h2 id="account-title">${title}</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>${modeNotice}
-    <form id="auth-form"><div class="form-grid">${isRegister ? `<label class="form-field full">Full name<input class="field" name="name" autocomplete="name" required></label><label class="form-field full">Phone (optional)<input class="field" name="phone" type="tel" autocomplete="tel"></label>` : ""}
+    <form id="auth-form"><div class="form-grid">${isRegister ? `<label class="form-field full">Full name<input class="field" name="name" autocomplete="name" required></label>${gambianPhoneInput({ name: "phone", label: "Phone (optional, The Gambia)" })}` : ""}
       <label class="form-field full">Email address<input class="field" name="email" type="email" autocomplete="email" required></label>
       ${mode !== "reset" ? `<label class="form-field full">Password<span class="password-field"><input class="field" name="password" type="password" minlength="6" autocomplete="${isRegister ? "new-password" : "current-password"}" required><button class="password-toggle" type="button" data-action="toggle-password" aria-pressed="false">Show</button></span></label>` : ""}
     </div><div class="form-actions"><button class="button" type="submit">${mode === "reset" ? "Send reset link" : isRegister ? "Create account" : "Sign in"}</button></div></form>
@@ -702,7 +704,7 @@ function renderCustomerProfile() {
     return;
   }
   const user = state.auth.user;
-  root.innerHTML = `<div class="form-grid"><label class="form-field">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || user.displayName || "")}"></label><label class="form-field">Phone<input class="field" name="phone" type="tel" value="${escapeHtml(state.customerProfile?.phone || "")}"></label></div>`;
+  root.innerHTML = `<div class="form-grid"><label class="form-field">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || user.displayName || "")}"></label>${gambianPhoneInput({ name: "phone", label: "Phone (The Gambia)", value: state.customerProfile?.phone || "" })}</div>`;
   if (submit) submit.disabled = false;
 }
 
@@ -915,7 +917,7 @@ function checkoutModal(selection = null, sourceCartKeys = null) {
     <form id="checkout-form" data-preorder="${preorders}"><div class="form-grid">
       <label class="form-field full">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || state.auth.user.displayName || "")}"></label>
       <label class="form-field">Contact email<input class="field" type="email" name="email" required value="${escapeHtml(state.auth.user.email || "")}"></label>
-      <label class="form-field">Phone<input class="field" name="phone" type="tel" required value="${escapeHtml(state.customerProfile?.phone || "")}"></label>
+      ${gambianPhoneInput({ name: "phone", label: "Phone (The Gambia)", value: state.customerProfile?.phone || "", required: true })}
       <fieldset class="form-field full fulfilment-field"><legend>Do you want delivery?</legend><div class="fulfilment-options"><label class="payment-option"><input type="radio" name="deliveryRequired" value="yes" required><span>Yes, I want delivery</span></label><label class="payment-option"><input type="radio" name="deliveryRequired" value="no" required><span>No, I'll collect my order</span></label></div></fieldset>
       <div class="form-field full checkout-delivery-reveal" data-delivery-reveal aria-hidden="true"><div class="checkout-delivery-reveal-inner">
         <button class="button button-outline delivery-location-toggle" type="button" data-action="toggle-delivery-locations" data-delivery-locations-toggle aria-expanded="false">Choose Delivery</button>
@@ -1129,7 +1131,7 @@ function openOrderAmendmentForm(order) {
     <form id="amend-order-form" data-order-id="${escapeHtml(order.id)}"><div class="form-grid">
       <label class="form-field">Customer name<input class="field" name="customerName" value="${value("customerName")}" required></label>
       <label class="form-field">Customer email<input class="field" type="email" name="customerEmail" value="${value("customerEmail")}" required></label>
-      <label class="form-field">Customer phone<input class="field" name="customerPhone" value="${value("customerPhone")}"></label>
+      ${gambianPhoneInput({ name: "customerPhone", label: "Customer phone (The Gambia)", value: value("customerPhone"), full: true })}
       <label class="form-field full">Delivery address<input class="field" name="deliveryAddress" value="${value("deliveryAddress")}"></label>
       <label class="form-field full">Customer note<textarea class="textarea" name="customerNote">${value("customerNote")}</textarea></label>
       <label class="form-field full">Reason for amendment<textarea class="textarea" name="reason" minlength="5" maxlength="500" required></textarea></label>
@@ -1334,7 +1336,7 @@ function renderAdminTab() {
       const whatsapp = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(message)}` : "";
       return `<article class="request-admin-card"><div class="request-admin-heading"><div><p class="section-kicker">${escapeHtml(delivery.orderReference)}</p><h3>${escapeHtml(delivery.customerName)} · ${escapeHtml(delivery.status)}</h3></div><strong>${escapeHtml(delivery.driverName)}</strong></div><p>${escapeHtml(delivery.customerPhone)}<br>${escapeHtml(delivery.deliveryAddress)}${delivery.deliveryZone ? ` · ${escapeHtml(delivery.deliveryZone)}` : ""}<br>${escapeHtml(products).replace(/\n/g, "<br>")}</p>${delivery.deliveryInstructions ? `<p class="modal-footnote">Instructions: ${escapeHtml(delivery.deliveryInstructions)}</p>` : ""}${whatsapp ? `<a class="button button-outline button-small" href="${escapeHtml(whatsapp)}" target="_blank" rel="noopener noreferrer">Review WhatsApp message ↗</a>` : `<p class="modal-footnote">Driver WhatsApp number is not configured.</p>`}</article>`;
     }).join("");
-    root.innerHTML = `<div class="admin-toolbar"><div><h2>Delivery drivers</h2><p class="modal-footnote">Drivers must register and sign in first. Add their Firebase Auth UID and contact details here; only assigned drivers can read delivery records.</p></div></div><form id="driver-form" class="settings-form"><div class="form-grid"><label class="form-field">Driver Firebase Auth UID<input class="field" name="uid" required maxlength="128"></label><label class="form-field">Driver name<input class="field" name="name" required maxlength="120"></label><label class="form-field">WhatsApp number<input class="field" name="whatsappNumber" type="tel" placeholder="+220..." required></label><label class="form-field"><span><input type="checkbox" name="active" checked> Active driver</span></label></div><div class="form-actions"><button class="button" type="submit">Save driver</button></div></form><div class="table-wrap"><table class="admin-table"><thead><tr><th>Driver</th><th>Auth UID</th><th>WhatsApp</th><th>Access</th></tr></thead><tbody>${agents.map(agent => `<tr><td>${escapeHtml(agent.fullName || "")}</td><td><code>${escapeHtml(agent.uid || agent.id)}</code></td><td>${escapeHtml(agent.whatsappNumber || "")}</td><td>${agent.active ? "Active" : "Inactive"}</td></tr>`).join("") || `<tr><td colspan="4">No driver accounts configured.</td></tr>`}</tbody></table></div><div class="admin-toolbar"><h2>Assigned deliveries</h2></div><div class="request-admin-list">${assignmentCards || `<div class="empty-state"><p>No deliveries have been assigned yet.</p></div>`}</div>`;
+    root.innerHTML = `<div class="admin-toolbar"><div><h2>Delivery drivers</h2><p class="modal-footnote">Drivers must register and sign in first. Add their Firebase Auth UID and contact details here; only assigned drivers can read delivery records.</p></div></div><form id="driver-form" class="settings-form"><div class="form-grid"><label class="form-field">Driver Firebase Auth UID<input class="field" name="uid" required maxlength="128"></label><label class="form-field">Driver name<input class="field" name="name" required maxlength="120"></label>${gambianPhoneInput({ name: "whatsappNumber", label: "WhatsApp number (The Gambia)", required: true })}<label class="form-field"><span><input type="checkbox" name="active" checked> Active driver</span></label></div><div class="form-actions"><button class="button" type="submit">Save driver</button></div></form><div class="table-wrap"><table class="admin-table"><thead><tr><th>Driver</th><th>Auth UID</th><th>WhatsApp</th><th>Access</th></tr></thead><tbody>${agents.map(agent => `<tr><td>${escapeHtml(agent.fullName || "")}</td><td><code>${escapeHtml(agent.uid || agent.id)}</code></td><td>${escapeHtml(agent.whatsappNumber || "")}</td><td>${agent.active ? "Active" : "Inactive"}</td></tr>`).join("") || `<tr><td colspan="4">No driver accounts configured.</td></tr>`}</tbody></table></div><div class="admin-toolbar"><h2>Assigned deliveries</h2></div><div class="request-admin-list">${assignmentCards || `<div class="empty-state"><p>No deliveries have been assigned yet.</p></div>`}</div>`;
     return;
   }
   if (state.adminTab === "notifications") {
@@ -1351,8 +1353,8 @@ function renderAdminTab() {
         <section class="settings-section">
           <div class="settings-section-heading"><div><h3>Store delivery WhatsApp contact</h3><p>This is the public store contact. Assigned driver contact is shown to a customer only after the driver accepts their paid delivery.</p></div></div>
           <p class="delivery-current-number"><strong>Currently saved:</strong> ${savedNumber ? escapeHtml(savedNumber) : "No number saved yet"}</p>
-          <label class="form-field">Delivery man's WhatsApp number<input class="field" name="deliveryWhatsAppNumber" type="tel" inputmode="tel" autocomplete="tel" pattern="\\+[1-9][0-9]{7,14}" maxlength="16" placeholder="International format, e.g. +..." value="${escapeHtml(savedNumber)}" required></label>
-          <p class="modal-footnote">Enter an international number with a leading + and country code (E.164 format). Only administrators can save this setting.</p>
+          ${gambianPhoneInput({ name: "deliveryWhatsAppNumber", label: "Delivery WhatsApp number (The Gambia)", value: savedNumber, required: true })}
+          <p class="modal-footnote">The +220 country code is fixed. Choose the SIM network, then enter its five-digit subscriber number.</p>
         </section>
         <section class="settings-section">
           <div class="settings-section-heading"><div><h3>Gambia delivery locations and fees</h3><p>Customers select a location at checkout. Its fee and separate Wave link are used for that delivery.</p></div></div>
@@ -1390,7 +1392,7 @@ function renderAdminTab() {
           <label class="form-field">Slogan<input class="field" name="slogan" required value="${escapeHtml(settings.slogan || "DIALED IN.")}"></label>
           <label class="form-field">Currency<input class="field" name="currency" required value="${escapeHtml(settings.currency || "GMD")}"></label>
           <label class="form-field">Country<input class="field" name="country" required value="${escapeHtml(settings.country || "The Gambia")}"></label>
-          <label class="form-field full">WhatsApp contact number (optional)<input class="field" name="whatsappNumber" type="tel" value="${escapeHtml(settings.whatsappNumber || "")}"></label>
+          ${gambianPhoneInput({ name: "whatsappNumber", label: "WhatsApp contact number (optional, The Gambia)", value: settings.whatsappNumber || "", full: true })}
           <label class="form-field full">WhatsApp account link (HTTPS)<input class="field" name="whatsappUrl" type="url" placeholder="https://wa.me/..." value="${escapeHtml(social.whatsappUrl || "")}"></label>
           <label class="form-field full">TikTok account link (HTTPS)<input class="field" name="tiktokUrl" type="url" placeholder="https://www.tiktok.com/..." value="${escapeHtml(social.tiktokUrl || "")}"></label>
           <label class="form-field full">Announcement bar text<input class="field" name="announcement" value="${escapeHtml(homepage.announcement || "")}" placeholder="220 — THE GAMBIA, DIALED IN."></label>
@@ -1532,6 +1534,8 @@ function updateMenu() {
 function route() {
   state.route = path();
   const [routeName, routeId] = state.route.split("?")[0].split("/");
+  const backButton = document.querySelector("#back-button");
+  if (backButton) backButton.hidden = routeName === "home";
   menu.hidden = true;
   document.querySelector("#menu-button").setAttribute("aria-expanded", "false");
   const testingGate = websiteMode() === "TESTING" && !state.auth.isAdmin;
@@ -1725,7 +1729,7 @@ async function submitCheckout(form, paymentChoice = "request") {
   const customer = {
     name: String(data.get("name") || "").trim(),
     email: String(data.get("email") || "").trim(),
-    phone: String(data.get("phone") || "").trim(),
+    phone: gambianPhoneFromForm(data, "phone"),
     address: deliveryRequired ? String(data.get("address") || "").trim() : "",
     note: String(data.get("note") || "").trim(),
     deliveryRequired,
@@ -1826,6 +1830,11 @@ document.addEventListener("click", async event => {
   const action = actionElement?.dataset.action;
   const productCard = event.target.closest("[data-product]");
   if (productCard && !action) { location.hash = productUrl(productCard.dataset.product); return; }
+  if (action === "go-back") {
+    if (window.history.length > 1) window.history.back();
+    else location.hash = "#home";
+    return;
+  }
   if (!action) {
     const accountTab = event.target.closest("[data-account-tab]");
     if (accountTab) {
@@ -2553,7 +2562,7 @@ document.addEventListener("submit", async event => {
         authModal("signin");
       } else if (title === "Create your account") {
         if (websiteMode() !== "FULL RELEASE") throw new Error("Customer registration is unavailable in this website mode.");
-        const user = await registerCustomer({ name: data.get("name"), phone: data.get("phone"), email: data.get("email"), password: data.get("password") });
+        const user = await registerCustomer({ name: data.get("name"), phone: gambianPhoneFromForm(data, "phone", { optional: true }), email: data.get("email"), password: data.get("password") });
         state.auth = { ...state.auth, user, isAdmin: false, configured: true };
         if (state.checkoutItems?.length) checkoutModal();
         else accountPage();
@@ -2673,7 +2682,7 @@ document.addEventListener("submit", async event => {
         slogan: data.get("slogan"),
         currency: data.get("currency"),
         country: data.get("country"),
-        whatsappNumber: data.get("whatsappNumber"),
+        whatsappNumber: gambianPhoneFromForm(data, "whatsappNumber", { optional: true }),
         whatsappUrl: data.get("whatsappUrl"),
         tiktokUrl: data.get("tiktokUrl"),
         announcement: data.get("announcement") || "",
@@ -2699,7 +2708,7 @@ document.addEventListener("submit", async event => {
         throw new Error("Each delivery location must have a unique name.");
       }
       await saveDeliverySettings({
-        deliveryWhatsAppNumber: data.get("deliveryWhatsAppNumber"),
+        deliveryWhatsAppNumber: gambianPhoneFromForm(data, "deliveryWhatsAppNumber"),
         deliveryFee: data.get("deliveryFee") || "",
         deliveryInstructions: data.get("deliveryInstructions") || "",
         deliveryZones: deliveryZones.map(zone => ({
@@ -2715,7 +2724,7 @@ document.addEventListener("submit", async event => {
       await saveDeliveryAgent({
         uid: data.get("uid"),
         name: data.get("name"),
-        whatsappNumber: data.get("whatsappNumber"),
+        whatsappNumber: gambianPhoneFromForm(data, "whatsappNumber"),
         active: data.has("active")
       }, state.auth.isAdmin);
       form.reset();
@@ -2733,10 +2742,13 @@ document.addEventListener("submit", async event => {
       notify("In-app announcement published to all registered users.", "success");
     } else if (form.id === "amend-order-form") {
       const data = new FormData(form);
+      const customerPhone = data.get("customerPhoneCarrier") || data.get("customerPhoneSubscriber")
+        ? gambianPhoneFromForm(data, "customerPhone")
+        : undefined;
       await saveOrderAmendment(form.dataset.orderId, {
         customerName: data.get("customerName"),
         customerEmail: data.get("customerEmail"),
-        customerPhone: data.get("customerPhone"),
+        ...(customerPhone !== undefined ? { customerPhone } : {}),
         deliveryAddress: data.get("deliveryAddress"),
         customerNote: data.get("customerNote")
       }, data.get("reason"), state.auth.isAdmin);
@@ -2757,7 +2769,7 @@ document.addEventListener("submit", async event => {
     }
     else if (form.id === "profile-form") {
       const data = new FormData(form);
-      await updateCustomerProfile(state.auth.user.uid, { name: data.get("name"), phone: data.get("phone") });
+      await updateCustomerProfile(state.auth.user.uid, { name: data.get("name"), phone: gambianPhoneFromForm(data, "phone", { optional: true }) });
       notify("Profile updated.", "success");
     }
   } catch (error) {
@@ -2930,6 +2942,10 @@ watchCatalog({
   },
   onSettings(settings, fromCache) {
     state.settings = settings;
+    if (!fromCache) {
+      state.settingsLoadedFromServer = true;
+      document.body.classList.add("live-settings-ready");
+    }
     renderSocialLinks();
     state.adminLoads.settings = true;
     delete state.adminErrors.settings;

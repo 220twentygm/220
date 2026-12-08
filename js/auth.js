@@ -1,6 +1,7 @@
 import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, signOut, sendEmailVerification as sendFirebaseEmailVerification, sendPasswordResetEmail, updateProfile, reload } from "firebase/auth";
 import { collection, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
+import { isValidGambianPhone } from "./gambian-phone.js";
 
 export function watchAuth(callback) {
   if (!firebaseReady) {
@@ -23,13 +24,17 @@ export function watchAuth(callback) {
 }
 
 export async function registerCustomer({ name, email, phone, password }) {
+  const customerPhone = String(phone || "").trim();
+  if (customerPhone && !isValidGambianPhone(customerPhone)) {
+    throw new Error("Use a Gambian number: +220, one of the listed networks, and five subscriber digits.");
+  }
   const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
   await updateProfile(result.user, { displayName: name.trim() });
   await setDoc(doc(db, "users", result.user.uid), {
     uid: result.user.uid,
     fullName: name.trim(),
     email: email.trim(),
-    phone: String(phone || "").trim(),
+    phone: customerPhone,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
@@ -142,6 +147,10 @@ export async function updateCustomerProfile(uid, profile) {
   if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("You can only update your own account.");
   const name = String(profile.name || "").trim();
   if (!name) throw new Error("Enter your name.");
+  const phone = String(profile.phone || "").trim();
+  if (phone && !isValidGambianPhone(phone)) {
+    throw new Error("Use a Gambian number: +220, one of the listed networks, and five subscriber digits.");
+  }
   await updateProfile(auth.currentUser, { displayName: name });
-  await updateDoc(doc(db, "users", uid), { fullName: name, phone: String(profile.phone || "").trim(), updatedAt: serverTimestamp() });
+  await updateDoc(doc(db, "users", uid), { fullName: name, phone, updatedAt: serverTimestamp() });
 }

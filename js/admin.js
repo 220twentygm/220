@@ -1,6 +1,7 @@
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
 import { buildProductCategoryOrderUpdates, DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
+import { isValidGambianPhone } from "./gambian-phone.js";
 
 function requireAdmin(isAdmin) {
   if (!firebaseReady || !auth.currentUser || !isAdmin) throw new Error("Administrator access is required.");
@@ -322,8 +323,8 @@ export async function saveWebsiteMode(mode, isAdmin) {
 export async function saveDeliverySettings(settings, isAdmin) {
   requireAdmin(isAdmin);
   const phone = String(settings.deliveryWhatsAppNumber || "").trim();
-  if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
-    throw new Error("Enter the delivery WhatsApp number in international E.164 format, starting with + and a country code.");
+  if (!isValidGambianPhone(phone)) {
+    throw new Error("Choose an approved Gambian mobile network and enter its five-digit subscriber number.");
   }
   const zones = (Array.isArray(settings.deliveryZones) ? settings.deliveryZones : []).map(zone => ({
     id: String(zone.id || crypto.randomUUID()),
@@ -508,6 +509,10 @@ export async function ensureDefaultMainCategories(isAdmin) {
 
 export async function saveSettings(settings, isAdmin) {
   requireAdmin(isAdmin);
+  const whatsappNumber = String(settings.whatsappNumber || "").trim();
+  if (whatsappNumber && !isValidGambianPhone(whatsappNumber)) {
+    throw new Error("Choose an approved Gambian mobile network and enter its five-digit subscriber number.");
+  }
   const banners = (Array.isArray(settings.banners) ? settings.banners : [{
     enabled: settings.bannerEnabled,
     eyebrow: settings.bannerEyebrow,
@@ -530,7 +535,7 @@ export async function saveSettings(settings, isAdmin) {
     slogan: String(settings.slogan || "DIALED IN.").trim(),
     currency: String(settings.currency || "GMD").trim(),
     country: String(settings.country || "The Gambia").trim(),
-    whatsappNumber: String(settings.whatsappNumber || "").trim(),
+    whatsappNumber,
     socialLinks: {
       whatsappUrl: secureLink(settings.whatsappUrl, "WhatsApp"),
       tiktokUrl: secureLink(settings.tiktokUrl, "TikTok")
@@ -837,8 +842,8 @@ export async function saveDeliveryAgent({ uid, name, whatsappNumber, active = tr
   const agentId = String(uid || "").trim();
   const fullName = String(name || "").trim();
   const phone = String(whatsappNumber || "").trim();
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(agentId) || !fullName || fullName.length > 120 || !/^\+[1-9]\d{7,14}$/.test(phone)) {
-    throw new Error("Enter the driver's Firebase Auth UID, name, and WhatsApp number in international format.");
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(agentId) || !fullName || fullName.length > 120 || !isValidGambianPhone(phone)) {
+    throw new Error("Enter the driver's Firebase Auth UID, name, and approved Gambian WhatsApp number.");
   }
   const ref = doc(db, "deliveryAgents", agentId);
   const existing = await getDoc(ref);
@@ -1351,6 +1356,10 @@ export async function updatePreorderStatus(preorderId, status, isAdmin) {
 
 export async function saveOrderAmendment(orderId, changes, reason, isAdmin) {
   requireAdmin(isAdmin);
+  const phone = changes.customerPhone === undefined ? undefined : String(changes.customerPhone || "").trim();
+  if (phone && !isValidGambianPhone(phone)) {
+    throw new Error("Choose an approved Gambian mobile network and enter its five-digit subscriber number.");
+  }
   const ref = doc(db, "orders", orderId);
   const permitted = ["customerName", "customerEmail", "customerPhone", "deliveryAddress", "customerNote"];
   const cleanChanges = Object.fromEntries(permitted
