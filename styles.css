@@ -63,8 +63,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @keyframes skeleton-shimmer { to { background-position-x: -220%; } }
 .announcement { min-height: 28px; display: flex; justify-content: center; align-items: center; padding: 5px 16px; background: #171717; color: white; font-size: 9px; letter-spacing: .19em; }
 body:not(.live-settings-ready) .announcement { display: none; }
-.page-back-button { display: inline-flex; align-items: center; gap: 8px; margin: 16px 5.2% 0; padding: 8px 0; border: 0; background: transparent; color: #555; font-size: 11px; cursor: pointer; }
-.page-back-button:hover { color: var(--ink); }
+.page-back-button { display: inline-flex; min-height: 44px; align-items: center; gap: 9px; margin: 16px 5.2% 0; padding: 0 16px; border: 1px solid var(--ink); border-radius: var(--radius-control); background: var(--ink); box-shadow: 0 2px 6px rgba(0,0,0,.12); color: white; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .2s, color .2s, box-shadow .2s, transform .2s; }
+.page-back-button:hover { background: #383838; border-color: #383838; box-shadow: 0 4px 10px rgba(0,0,0,.16); transform: translateY(-1px); }
 .page-back-button[hidden] { display: none; }
 .site-header { height: 78px; padding: 0 5.2%; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,.97); backdrop-filter: blur(12px); }
 .brand { display: inline-flex; flex-direction: column; width: max-content; line-height: 1; }
