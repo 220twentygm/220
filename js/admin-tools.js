@@ -1,17 +1,3 @@
-export const DEFAULT_MAIN_CATEGORIES = Object.freeze([
-  Object.freeze({ id: "main-mens", name: "Men's" }),
-  Object.freeze({ id: "main-womens", name: "Women's" }),
-  Object.freeze({ id: "main-unisex", name: "Unisex" }),
-  Object.freeze({ id: "main-accessories", name: "Accessories" })
-]);
-
-export function isDefaultMainCategory(category) {
-  return category?.isDefault === true
-    || DEFAULT_MAIN_CATEGORIES.some(item =>
-      item.id === category?.id
-      || normalizeCategoryName(item.name) === normalizeCategoryName(category?.name));
-}
-
 export function normalizeCategoryName(value) {
   return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }

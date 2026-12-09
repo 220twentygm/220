@@ -1,6 +1,6 @@
-import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
-import { buildProductCategoryOrderUpdates, DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
 import { isValidGambianPhone } from "./gambian-phone.js";
 
 function requireAdmin(isAdmin) {
@@ -103,10 +103,10 @@ export async function saveProduct(product, isAdmin) {
     expectedArrival: product.expectedArrival || "",
     sku: String(product.sku || "").trim(),
     details: String(product.details || "").trim(),
-    condition: String(product.condition || "").trim(),
     wavePaymentUrl: null,
     updatedAt: serverTimestamp()
   };
+  if (product.id) clean.condition = deleteField();
   const variantIds = clean.variants.map(item => item.id);
   const variantPairs = clean.variants.map(item => `${item.size.toLowerCase()}\u0000${item.color.toLowerCase()}`);
   if (!clean.name || !Number.isFinite(clean.price) || clean.price < 0 || !clean.variants.length
@@ -217,11 +217,6 @@ export async function saveCategory(category, isAdmin) {
   if (!name) throw new Error("Enter a category name.");
   const image = String(category.image || "").trim();
   if (image && !repositoryImagePath(image)) throw new Error("Use a repository image path such as assets/products/category.jpg.");
-  const sections = new Set([
-    "men-clothing", "unisex-clothing", "women-clothing",
-    "women-accessories", "women-footwear", "accessories", "other"
-  ]);
-  const section = sections.has(category.section) ? category.section : "other";
   const availability = ["ACTIVE", "COMING SOON"].includes(category.availability) ? category.availability : "ACTIVE";
   const id = category.id || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
   const [snapshot, categoriesSnapshot] = await Promise.all([
@@ -234,7 +229,7 @@ export async function saveCategory(category, isAdmin) {
   if (!category.id && snapshot.exists()) throw new Error("A category with this ID already exists. Choose a more specific name.");
   const categoryData = {
     name,
-    section,
+    section: "other",
     availability,
     image,
     description: String(category.description || "").trim(),
@@ -414,8 +409,6 @@ export async function removeCategory(categoryId, isAdmin, targetCategoryId) {
   const categoryRef = doc(db, "categories", categoryId);
   const categorySnapshot = await getDocFromServer(categoryRef);
   if (!categorySnapshot.exists()) throw new Error("Category was not found.");
-  const category = { id: categoryId, ...categorySnapshot.data() };
-  if (isDefaultMainCategory(category)) throw new Error("The four default categories cannot be deleted.");
   if (targetCategoryId === categoryId) throw new Error("Choose a different category for these products.");
 
   const sourceProducts = await getDocsFromServer(query(
@@ -464,47 +457,6 @@ export async function removeCategory(categoryId, isAdmin, targetCategoryId) {
   }
   await deleteDoc(categoryRef);
   return { moved: sourceProducts.size };
-}
-
-export async function ensureDefaultMainCategories(isAdmin) {
-  requireAdmin(isAdmin);
-  const snapshot = await getDocsFromServer(collection(db, "categories"));
-  const documents = snapshot.docs.map(item => ({ id: item.id, ref: item.ref, ...item.data() }));
-  const batch = writeBatch(db);
-  let created = 0;
-  let protectedCount = 0;
-  const now = serverTimestamp();
-
-  for (const [index, category] of DEFAULT_MAIN_CATEGORIES.entries()) {
-    const existing = documents.find(item => normalizeCategoryName(item.name) === normalizeCategoryName(category.name));
-    if (existing) {
-      if (existing.isDefault !== true) {
-        batch.update(existing.ref, { isDefault: true, updatedAt: now });
-        protectedCount += 1;
-      }
-      continue;
-    }
-    const reservedIdCollision = documents.find(item => item.id === category.id);
-    if (reservedIdCollision) {
-      throw new Error(`The reserved category ID "${category.id}" is already in use by "${reservedIdCollision.name || "another category"}".`);
-    }
-    batch.set(doc(db, "categories", category.id), {
-      name: category.name,
-      section: "other",
-      availability: "ACTIVE",
-      image: "",
-      description: "",
-      active: true,
-      displayOrder: index + 1,
-      isDefault: true,
-      createdAt: now,
-      updatedAt: now
-    });
-    created += 1;
-  }
-
-  if (created || protectedCount) await batch.commit();
-  return { created, protected: protectedCount };
 }
 
 export async function saveSettings(settings, isAdmin) {
@@ -1020,6 +972,19 @@ export async function markNotificationRead(uid, notificationId, isAnnouncement =
     }, { merge: true });
   } else {
     await setDoc(doc(db, "users", uid, "notifications", notificationId), { readAt: serverTimestamp() }, { merge: true });
+  }
+}
+
+export async function dismissNotification(uid, notificationId, isAnnouncement = false) {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("You can only dismiss notifications in your account.");
+  if (!notificationId) throw new Error("A notification is required.");
+  if (isAnnouncement) {
+    await setDoc(doc(db, "users", uid, "announcementReads", notificationId), {
+      announcementId: notificationId,
+      dismissedAt: serverTimestamp()
+    }, { merge: true });
+  } else {
+    await updateDoc(customerNotificationRef(uid, notificationId), { dismissedAt: serverTimestamp() });
   }
 }
 

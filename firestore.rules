@@ -353,14 +353,7 @@ service cloud.firestore {
     match /categories/{categoryId} {
       allow read: if isAdmin() || (publicStoreAvailable() && resource.data.active == true);
       allow create: if isAdmin();
-      allow update: if isAdmin()
-        && (!('isDefault' in resource.data)
-          || resource.data.isDefault != true
-          || request.resource.data.isDefault == true);
-      allow delete: if isAdmin()
-        && !(categoryId in ['main-mens', 'main-womens', 'main-unisex', 'main-accessories'])
-        && !(resource.data.name in ["Men's", "Women's", "Unisex", "Accessories"])
-        && (!('isDefault' in resource.data) || resource.data.isDefault != true);
+      allow update, delete: if isAdmin();
     }
 
     match /users/{userId} {
@@ -409,8 +402,11 @@ service cloud.firestore {
             || isOwnerOrderSubmissionNotification(userId)
             || isAssignedDriverNotification(userId));
         allow update: if isOwner(userId)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
-          && request.resource.data.readAt == request.time;
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt', 'dismissedAt'])
+          && (
+            ('readAt' in request.resource.data && request.resource.data.readAt == request.time)
+            || ('dismissedAt' in request.resource.data && request.resource.data.dismissedAt == request.time)
+          );
         allow delete: if false;
       }
 
@@ -418,9 +414,12 @@ service cloud.firestore {
         allow get, list: if isAdmin() || (isOwner(userId) && customerFeaturesAvailable());
         allow create, update: if customerFeaturesAvailable()
           && isOwner(userId)
-          && request.resource.data.keys().hasOnly(['announcementId', 'readAt'])
+          && request.resource.data.keys().hasOnly(['announcementId', 'readAt', 'dismissedAt'])
           && request.resource.data.announcementId == announcementId
-          && request.resource.data.readAt == request.time
+          && (
+            ('readAt' in request.resource.data && request.resource.data.readAt == request.time)
+            || ('dismissedAt' in request.resource.data && request.resource.data.dismissedAt == request.time)
+          )
           && exists(/databases/$(database)/documents/announcements/$(announcementId));
         allow delete: if false;
       }

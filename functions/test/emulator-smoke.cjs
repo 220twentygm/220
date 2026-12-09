@@ -185,6 +185,22 @@ async function main() {
   await db.doc("categories/smoke-category").set({ name: "Visible category", active: true });
   await db.doc("categories/smoke-coming-soon").set({ name: "Coming soon category", active: true, availability: "COMING SOON" });
   await db.doc("categories/main-mens").set({ name: "Men's", active: true, isDefault: true });
+  await db.doc(`users/${customer.localId}/notifications/smoke-notification`).set({
+    type: "order_status",
+    title: "Test update",
+    message: "Local notification dismissal test.",
+    readAt: null,
+    createdAt: FieldValue.serverTimestamp()
+  });
+  await db.doc("announcements/smoke-announcement").set({
+    title: "Test announcement",
+    message: "Local announcement dismissal test.",
+    createdAt: FieldValue.serverTimestamp()
+  });
+  await db.doc(`users/${customer.localId}/announcementReads/smoke-announcement`).set({
+    announcementId: "smoke-announcement",
+    readAt: null
+  });
   await db.doc("products/coming-soon-product").set({
     name: "Coming Soon Product",
     active: true,
@@ -305,12 +321,39 @@ async function main() {
     [],
     adminUser.idToken
   );
-  assert.equal(demoteDefaultCategory.status, 403, "admins cannot remove default-category protection");
+  assert.equal(demoteDefaultCategory.status, 200, "authorized admins can edit any category");
   const deleteDefaultCategory = await fetch(`${firestoreApi}/categories/main-mens`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${adminUser.idToken}` }
   });
-  assert.equal(deleteDefaultCategory.status, 403, "admins cannot delete a protected default category");
+  assert.equal(deleteDefaultCategory.status, 200, "authorized admins can remove categories");
+  const dismissPersonalNotification = await commitFirestoreDocument(
+    firestoreApi,
+    `users/${customer.localId}/notifications/smoke-notification`,
+    { dismissedAt: { timestampValue: new Date().toISOString() } },
+    ["dismissedAt"],
+    customer.idToken
+  );
+  assert.equal(dismissPersonalNotification.status, 200, "customers can dismiss their own notifications");
+  const dismissAnnouncement = await commitFirestoreDocument(
+    firestoreApi,
+    `users/${customer.localId}/announcementReads/smoke-announcement`,
+    {
+      announcementId: { stringValue: "smoke-announcement" },
+      dismissedAt: { timestampValue: new Date().toISOString() }
+    },
+    ["dismissedAt"],
+    customer.idToken
+  );
+  assert.equal(dismissAnnouncement.status, 200, "customers can dismiss announcements in their account");
+  const dismissOtherUsersNotification = await commitFirestoreDocument(
+    firestoreApi,
+    `users/${deliveryAgent.localId}/notifications/smoke-notification`,
+    { dismissedAt: { timestampValue: new Date().toISOString() } },
+    ["dismissedAt"],
+    customer.idToken
+  );
+  assert.equal(dismissOtherUsersNotification.status, 403, "customers cannot dismiss another user's notifications");
   const productQueryFilters = [["storefrontVisible", "EQUAL", { booleanValue: true }]];
   const broadProductQuery = await queryProducts(firestoreApi, []);
   assert.equal(broadProductQuery.response.status, 403, "broad product queries cannot bypass coming-soon category restrictions");

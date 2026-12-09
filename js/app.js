@@ -4,8 +4,8 @@ import { watchCatalog } from "./catalog.js";
 import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCartVariant, removeCartItem, removeCartItems, cartItemKey } from "./cart.js";
 import { notify } from "./notifications.js";
 import { gambianPhoneFromForm, gambianPhoneInput } from "./gambian-phone.js";
-import { saveProduct, deleteProduct, saveCategory, removeCategory, ensureDefaultMainCategories, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
-import { DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory } from "./admin-tools.js";
+import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, dismissNotification, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
+import { homepageImageReference, normalizeCategoryName } from "./admin-tools.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -13,6 +13,25 @@ const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
 const menu = document.querySelector("#mobile-menu");
 let routeTransitionTimer = null;
+let menuCloseTimer = null;
+function setMobileMenuOpen(open) {
+  const button = document.querySelector("#menu-button");
+  window.clearTimeout(menuCloseTimer);
+  if (open) {
+    menu.hidden = false;
+    window.requestAnimationFrame(() => menu.classList.add("is-open"));
+  } else {
+    menu.classList.remove("is-open");
+    menuCloseTimer = window.setTimeout(() => {
+      if (!menu.classList.contains("is-open")) menu.hidden = true;
+    }, 240);
+  }
+  button?.setAttribute("aria-expanded", String(open));
+}
+function updateBackButton() {
+  const button = document.querySelector("#back-button");
+  if (button) button.classList.toggle("is-floating", !button.hidden && window.scrollY > 150);
+}
 const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, settingsLoadedFromServer: false, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminCategorySelection: "", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
 Object.assign(state, { adminCustomers: [], analyticsPeriod: "all", trendingDraft: null, trendingSearch: "" });
 state.adminLoads.customers = false;
@@ -20,8 +39,12 @@ const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w
 const DEFAULT_HERO_IMAGE = "https://images.unsplash.com/photo-1763328719057-ff6b03c816d0?auto=format&fit=crop&w=2200&q=85";
 const money = value => `D ${Number(value || 0).toLocaleString("en-GM", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
-const activeProducts = () => state.products.filter(item => item.active === true
-  && state.categories.find(category => category.id === item.categoryId)?.availability !== "COMING SOON");
+const activeProducts = () => state.products.filter(item => {
+  const category = state.categories.find(entry => entry.id === item.categoryId);
+  return item.active === true
+    && category?.availability !== "COMING SOON"
+    && !isRemovedPresetCategory(category || item.categoryId);
+});
 const imageUrl = value => {
   const image = String(value || "").replace(/^\.?\//, "");
   return image.startsWith("assets/products/") ? `${import.meta.env.BASE_URL}${image}` : fallbackImage;
@@ -63,11 +86,17 @@ const whatsappMessageLink = message => {
 };
 const productUrl = id => `#product/${encodeURIComponent(id)}`;
 const path = () => location.hash.replace(/^#/, "") || "home";
+const removedPresetCategoryIds = new Set(["main-mens", "main-womens", "main-unisex", "main-accessories"]);
+const isRemovedPresetCategory = category => typeof category === "string"
+  ? removedPresetCategoryIds.has(category)
+  : category?.isDefault === true || removedPresetCategoryIds.has(category?.id)
+    || ["mens", "womens", "unisex", "accessories"].includes(normalizeCategoryName(category?.name));
 const findProduct = id => (state.auth.isAdmin ? state.adminProducts.find(product => product.id === id) : state.products.find(product => product.id === id))
   || state.products.find(product => product.id === id)
   || state.adminProducts.find(product => product.id === id);
 const findVariant = (product, id) => product?.variants?.find(variant => variant.id === id);
-const categoryName = id => state.categories.find(item => item.id === id)?.name || state.adminCategories.find(item => item.id === id)?.name || "";
+const categoryName = id => state.categories.find(item => item.id === id && !isRemovedPresetCategory(item))?.name
+  || state.adminCategories.find(item => item.id === id && !isRemovedPresetCategory(item))?.name || "";
 const stockTotal = product => (product.variants || []).reduce((total, item) => total + Math.max(0, Number(item.stock) || 0), 0);
 const stockStatus = product => stockTotal(product) === 0 ? "Sold out" : "In stock";
 const deliveryZones = () => {
@@ -94,16 +123,7 @@ const mergeAdminPaymentLinks = products => products.map(product => {
 const timestampMillis = value => value?.toMillis?.() ?? (value ? Date.parse(value) || 0 : 0);
 const timestampDate = value => value?.toDate?.() ?? new Date(value || Date.now());
 const sortCategories = values => [...values].sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0) || a.name.localeCompare(b.name));
-const categorySections = [
-  ["men-clothing", "Men's clothing"],
-  ["unisex-clothing", "Unisex clothing"],
-  ["women-clothing", "Women's clothing"],
-  ["women-accessories", "Women's accessories"],
-  ["women-footwear", "Women's footwear"],
-  ["accessories", "Accessories"],
-  ["other", "Other collections"]
-];
-const categoryOptionGroups = (categories, selectedId = "", includeUnavailable = false) => sortCategories(categories)
+const categoryOptionGroups = (categories, selectedId = "", includeUnavailable = false) => sortCategories(categories.filter(item => !isRemovedPresetCategory(item)))
   .map(item => `<option value="${escapeHtml(item.id)}" ${selectedId === item.id ? "selected" : ""} ${!includeUnavailable && item.availability === "COMING SOON" ? "disabled" : ""}>${escapeHtml(item.name)}${item.availability === "COMING SOON" ? " · Coming soon" : ""}</option>`)
   .join("");
 const websiteMode = () => ["TESTING", "BETA", "FULL RELEASE"].includes(state.settings.store?.websiteMode)
@@ -137,6 +157,15 @@ const showError = error => {
   console.error(error);
   notify(errorMessageForUser(error), "error");
 };
+function closeOverlay() {
+  const current = overlay.firstElementChild;
+  if (!current) return;
+  current.classList.add("is-closing");
+  const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
+  window.setTimeout(() => {
+    if (current.parentNode === overlay) overlay.innerHTML = "";
+  }, delay);
+}
 
 function revealInitialLoader() {
   const loader = document.querySelector("#initial-loader");
@@ -268,7 +297,7 @@ function home() {
   const products = activeProducts();
   const arrivals = sortProductsByCategoryOrder(products.filter(item => item.newArrival)).slice(0, 4);
   const featured = sortProductsByCategoryOrder(products.filter(item => item.featured)).slice(0, 4);
-  const categories = sortCategories(state.categories);
+  const categories = sortCategories(state.categories.filter(category => !isRemovedPresetCategory(category)));
   const store = state.settings.store || {};
   const homepage = store.homepage || {};
   const trending = Array.isArray(homepage.trendingProductIds)
@@ -279,7 +308,7 @@ function home() {
   app.innerHTML = `${!firebaseReady ? `<div class="store-notice"><strong>Store setup needed.</strong> Connect your Firebase web app in <code>firebase-config.ts</code> to load real products, categories, stock and settings. No sample inventory is shown.</div>` : state.catalogError ? `<div class="store-notice"><strong>Catalogue unavailable.</strong> ${escapeHtml(state.catalogError)} Check your Firebase configuration and Firestore access.</div>` : ""}
     <section class="hero">
       <img class="hero-image async-image" src="${escapeHtml(homepageHeroUrl(homepage.heroImage))}" alt="Two Twenty fashion campaign" referrerpolicy="no-referrer" fetchpriority="high" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">
-      <div class="hero-content"><span class="eyebrow">220 — The Gambia</span><h1>Made for every style.<br>Rooted here.</h1><p>Unisex essentials, designed to move with you — whoever you are.</p><a class="button button-light" href="#shop">Shop now <span aria-hidden="true">↗</span></a></div>
+      <div class="hero-content"><span class="eyebrow">220 — The Gambia</span><h1>Made for every style.<br>Rooted here.</h1><p>Everyday essentials, designed to move with you — whoever you are.</p><a class="button button-light" href="#shop">Shop now <span aria-hidden="true">↗</span></a></div>
     </section>
     ${collectionSection("New arrivals", "Just landed", arrivals, "View all")}
     ${renderPromoBanners(homepage, store.slogan || "DIALED IN.")}
@@ -293,7 +322,7 @@ function home() {
       <div class="brand-story-copy"><p>Two Twenty began when four Gambian teenagers came together with a shared ambition: to see more contemporary fashion created at home. We saw a gap in visibility for Gambian design — not a lack of creativity — and decided not to wait for the future we wanted to see.</p><p>Our name comes from +220, The Gambia's international calling code. It is our signature of where we come from and a reminder that bold ideas can begin here and travel everywhere.</p><p>We are building a platform for Gambian style and showing the next generation that when something is missing, they can help create it — and help move our country forward.</p></div>
     </section>
     ${shopWithConfidenceSection(store)}
-    <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Wear it your way.</h2><p>One unisex collection. Every style. Rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
+    <section class="brand-banner"><div><p class="section-kicker">220 / DIALED IN.</p><h2>Wear it your way.</h2><p>Every style. Rooted in The Gambia and made to move with you.</p></div><a class="button button-outline" href="#shop">Discover the collection</a></section>`;
 }
 
 function supportLink(store, message) {
@@ -324,7 +353,7 @@ function storePoliciesPage() {
       <section><h2>Payment</h2><p>When paying through a Wave link, payment is made in Wave. A link opening or payment-app visit does not notify this website or confirm payment. Our team checks receipt and updates the order payment status manually. Check the amount shown in Wave before confirming a payment; the website does not add order details or an amount to product links.</p><p>Other payment methods follow the instructions shown at checkout. An order remains pending until payment and order details are reviewed.</p></section>
       <section><h2>Order processing</h2><p>Submitting an order records a request. The team reviews product availability, order details and any applicable delivery fee before confirming and processing it. You can see current order and payment status in your account.</p></section>
       <section><h2>Delivery and pickup</h2><p>Choose delivery or pickup at checkout. Any displayed delivery fee is an estimate; the team confirms the applicable fee and final total before confirming the order. The website does not promise a delivery date or time.</p></section>
-      <section><h2>Product details and condition</h2><p>Review each product’s description, available sizes and colours, price and stated condition before ordering. If a listing does not specify condition or a detail is unclear, contact us before submitting your order.</p></section>
+      <section><h2>Product details</h2><p>Review each product’s description, available sizes and colours, and price before ordering. If a detail is unclear, contact us before submitting your order.</p></section>
       <section><h2>Problems, refunds and resolution</h2><p>If there is a problem with an order, contact our team so we can investigate and discuss a fair resolution in line with applicable store policy. If payment was received but an order cannot be fulfilled, the team will contact you to discuss an appropriate resolution, including a refund where applicable. Refund eligibility, method and timing are assessed case by case; no automatic or immediate refund is promised here.</p></section>
       <section><h2>Customer support</h2>${contact ? `<p>For order questions, contact Two Twenty through the configured support channel.</p><a class="button button-outline" href="${escapeHtml(contact)}" target="_blank" rel="noopener noreferrer">Contact Two Twenty ↗</a>` : `<p>No direct support contact is currently configured in the storefront. Please check back or use the contact information provided to you by Two Twenty.</p>`}</section>
     </div>
@@ -349,6 +378,11 @@ function getShopFilters() {
 
 function shop() {
   const filter = getShopFilters();
+  const removedCategory = state.categories.find(item => item.id === filter.category && isRemovedPresetCategory(item));
+  if (removedCategory) {
+    app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Collections</p><h1>Collection unavailable</h1></div></div><div class="empty-state"><p>This collection is no longer available.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
+    return;
+  }
   const unavailableCategory = state.categories.find(item => item.id === filter.category && item.availability === "COMING SOON");
   if (unavailableCategory) {
     app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Collections</p><h1>${escapeHtml(unavailableCategory.name)} <span class="category-coming-soon">Coming soon</span></h1><p class="page-description">This collection is being prepared. Its products will be available here soon.</p></div></div><div class="empty-state"><p>This category is visible, but browsing is not available yet.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
@@ -378,9 +412,9 @@ function shop() {
   const colors = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.color).filter(Boolean)))].sort();
   app.innerHTML = `<section class="page-shell">
     ${!firebaseReady ? `<div class="store-notice"><strong>Catalogue not connected.</strong> Add your Firebase web app configuration to <code>firebase-config.ts</code> to browse real products.</div>` : state.catalogError ? `<div class="store-notice"><strong>Could not load the catalogue.</strong> ${escapeHtml(state.catalogError)}</div>` : ""}
-    <div class="page-heading"><div><p class="section-kicker">220 / Unisex collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
+    <div class="page-heading"><div><p class="section-kicker">220 / Collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
-      <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
+      <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.filter(item => !isRemovedPresetCategory(item)).map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
       <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${categoryOptionGroups(state.categories, filter.category)}</select>
       <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
@@ -425,7 +459,7 @@ function productPage(id) {
   const preorderContactLink = requestOnly ? whatsappMessageLink(`Hello Two Twenty, I am interested in pre-ordering ${product.name} (${state.selectedSize} / ${state.selectedColor}).`) : "";
   app.innerHTML = `<div class="product-detail">
     <div><div class="gallery-main">${renderImage(imageUrl(image), product.name)}</div><div class="gallery-thumbs">${images.map((src, index) => `<img class="gallery-thumb async-image ${image === src ? "active" : ""}" data-image="${escapeHtml(src)}" src="${escapeHtml(imageUrl(src))}" alt="${escapeHtml(product.name)} image ${index + 1}" loading="lazy" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">`).join("")}</div></div>
-    <section class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")} · Unisex</p><h1>${escapeHtml(product.name)}</h1><div class="detail-price">${money(product.price)}</div>
+    <section class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}</p><h1>${escapeHtml(product.name)}</h1><div class="detail-price">${money(product.price)}</div>
     <p class="detail-description">${escapeHtml(product.description || "")}</p>${product.details ? `<p class="detail-description">${escapeHtml(product.details)}</p>` : ""}
     <label class="choice-label">Size</label><div class="choice-row">${sizes.map(size => `<button class="choice-button ${state.selectedSize === size ? "selected" : ""}" data-size="${escapeHtml(size)}">${escapeHtml(size)}</button>`).join("")}</div>
     <label class="choice-label">Colour</label><div class="choice-row">${colors.map(color => `<button class="choice-button ${state.selectedColor === color ? "selected" : ""}" data-color="${escapeHtml(color)}">${escapeHtml(color)}</button>`).join("")}</div>
@@ -434,7 +468,7 @@ function productPage(id) {
     <div class="detail-actions">${comingSoon ? `<button class="button" disabled>Coming soon</button>` : requestOnly ? preorder ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy Now</button>` : `<button class="button" disabled>Pre-orders closed</button>` : available ? `<button class="button" data-action="add-cart">Add to bag</button><button class="button button-outline" data-action="buy-now">Buy Now</button>` : `<button class="button" disabled>${chosen ? "Sold out" : "Unavailable"}</button>`}</div>
     ${requestOnly ? `<div class="preorder-quick-links">${preorderContactLink ? `<a class="text-link" href="${escapeHtml(preorderContactLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div>` : `<button class="remove-link save-product-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button>`}
     ${preorder && product.expectedArrival ? `<p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival)}</p>` : ""}
-    <p class="stock-note">Condition: ${escapeHtml(product.condition || "Not specified")} · SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
+    <p class="stock-note">SKU: ${escapeHtml(product.sku || product.id)} · Prices in Gambian Dalasi (GMD)</p>
     <div class="product-trust-note"><strong>Your order matters to us.</strong><span>Review the listed availability and price before ordering. Orders are recorded and reviewed by the Two Twenty team.</span><a href="#policies">How orders and payments work ↗</a></div>
     </section></div>`;
   state.currentProductId = id;
@@ -462,7 +496,7 @@ function preorderPage(id) {
   state.selectedQuantity = quantity;
   const whatsappLink = whatsappMessageLink(`Hello Two Twenty, I am interested in pre-ordering ${product.name} (${variant.size} / ${variant.color}), quantity ${quantity}.`);
   app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">220 / Order ahead</p><h1>Pre-order request</h1></div><span class="status-pill">Pre-order · request only</span></div>
-    <div class="product-detail" style="padding-left:0;padding-right:0"><div class="gallery-main">${renderImage(imageFor(product), product.name)}</div><div class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")} · Unisex</p><h2>${escapeHtml(product.name)}</h2><div class="detail-price">${money(product.price)}</div><p class="detail-description">This is a pre-order request and is separate from available physical stock. Submitting does not collect or confirm payment.</p><p class="stock-note">Size: ${escapeHtml(variant.size)} · Colour: ${escapeHtml(variant.color)} · Quantity: ${quantity}</p><p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival || "Not provided")}</p><button class="button" data-action="confirm-preorder">Add pre-order to bag</button><div class="preorder-quick-links">${whatsappLink ? `<a class="text-link" href="${escapeHtml(whatsappLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div></div></div></section>`;
+    <div class="product-detail" style="padding-left:0;padding-right:0"><div class="gallery-main">${renderImage(imageFor(product), product.name)}</div><div class="detail-info"><p class="section-kicker">${escapeHtml(categoryName(product.categoryId) || "Two Twenty")}</p><h2>${escapeHtml(product.name)}</h2><div class="detail-price">${money(product.price)}</div><p class="detail-description">This is a pre-order request and is separate from available physical stock. Submitting does not collect or confirm payment.</p><p class="stock-note">Size: ${escapeHtml(variant.size)} · Colour: ${escapeHtml(variant.color)} · Quantity: ${quantity}</p><p class="stock-note">Expected arrival: ${escapeHtml(product.expectedArrival || "Not provided")}</p><button class="button" data-action="confirm-preorder">Add pre-order to bag</button><div class="preorder-quick-links">${whatsappLink ? `<a class="text-link" href="${escapeHtml(whatsappLink)}" target="_blank" rel="noopener noreferrer">Message us on WhatsApp ↗</a>` : `<span class="modal-footnote">WhatsApp contact coming soon</span>`}<button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">${state.savedProductIds.includes(product.id) ? "Remove from saved" : "Save to account"}</button></div></div></div></section>`;
 }
 
 function preordersPage() {
@@ -518,8 +552,8 @@ function accountPage() {
   state.emailVerification.inCheckout = false;
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
-    <nav class="account-tabs" aria-label="Account sections"><button class="${state.accountTab === "profile" ? "active" : ""}" data-account-tab="profile">Profile</button><button class="${state.accountTab === "orders" ? "active" : ""}" data-account-tab="orders">Orders</button><button class="${state.accountTab === "notifications" ? "active" : ""}" data-account-tab="notifications">Notifications <span class="unread-count">${unreadNotificationCount()}</span></button></nav>
-    <section class="account-panel" data-account-panel="profile" ${state.accountTab !== "profile" ? "hidden" : ""}>
+    <nav class="account-tabs" role="tablist" aria-label="Account sections"><button role="tab" aria-selected="${state.accountTab === "profile"}" class="${state.accountTab === "profile" ? "active" : ""}" data-account-tab="profile">Profile</button><button role="tab" aria-selected="${state.accountTab === "orders"}" class="${state.accountTab === "orders" ? "active" : ""}" data-account-tab="orders">Orders</button><button role="tab" aria-selected="${state.accountTab === "notifications"}" class="${state.accountTab === "notifications" ? "active" : ""}" data-account-tab="notifications">Notifications <span class="unread-count">${unreadNotificationCount()}</span></button></nav>
+    <section class="account-panel" role="tabpanel" data-account-panel="profile" ${state.accountTab !== "profile" ? "hidden" : ""}>
       <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
       ${!hasVerifiedCustomerEmail(user) ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
       <form id="profile-form"><div id="profile-fields"></div><div class="form-actions"><button class="button button-outline" type="submit" ${state.customerProfileReady ? "" : "disabled"}>Update profile</button></div></form>
@@ -537,8 +571,8 @@ function accountPage() {
       ${state.auth.isDeliveryAgent ? `<p class="modal-footnote"><a class="text-link" href="#driver" data-action="close-overlay">Open driver dashboard ↗</a></p>` : ""}
       <section class="saved-products-section"><h3>Saved pieces</h3><div id="saved-products"></div></section>
     </section>
-    <section class="account-panel" data-account-panel="orders" ${state.accountTab !== "orders" ? "hidden" : ""}><div id="account-orders"></div></section>
-    <section class="account-panel" data-account-panel="notifications" ${state.accountTab !== "notifications" ? "hidden" : ""}>
+    <section class="account-panel" role="tabpanel" data-account-panel="orders" ${state.accountTab !== "orders" ? "hidden" : ""}><div id="account-orders"></div></section>
+    <section class="account-panel" role="tabpanel" data-account-panel="notifications" ${state.accountTab !== "notifications" ? "hidden" : ""}>
       <section class="push-preferences" aria-labelledby="push-notifications-tab-title">
         <div class="push-preferences-head">
           <div><h3 id="push-notifications-tab-title">Device notifications</h3><p>Allow Notifications to hear about orders, payments, new releases and restocked products, even when the store is closed.</p></div>
@@ -777,8 +811,9 @@ function renderCustomerOrders() {
 
 function unreadNotificationCount() {
   const readIds = new Set(state.announcementReads.map(item => item.announcementId || item.id));
-  return state.customerNotifications.filter(item => !item.readAt).length
-    + state.announcements.filter(item => !readIds.has(item.id)).length;
+  const dismissedIds = new Set(state.announcementReads.filter(item => item.dismissedAt).map(item => item.announcementId || item.id));
+  return state.customerNotifications.filter(item => !item.readAt && !item.dismissedAt).length
+    + state.announcements.filter(item => !readIds.has(item.id) && !dismissedIds.has(item.id)).length;
 }
 
 function renderCustomerNotifications() {
@@ -801,9 +836,10 @@ function renderCustomerNotifications() {
     return;
   }
   const readIds = new Set(state.announcementReads.map(item => item.announcementId || item.id));
+  const dismissedIds = new Set(state.announcementReads.filter(item => item.dismissedAt).map(item => item.announcementId || item.id));
   const rows = [
-    ...state.customerNotifications.map(item => ({ ...item, source: "personal", isRead: Boolean(item.readAt) })),
-    ...state.announcements.map(item => ({ ...item, source: "announcement", isRead: readIds.has(item.id) }))
+    ...state.customerNotifications.filter(item => !item.dismissedAt).map(item => ({ ...item, source: "personal", isRead: Boolean(item.readAt) })),
+    ...state.announcements.filter(item => !dismissedIds.has(item.id)).map(item => ({ ...item, source: "announcement", isRead: readIds.has(item.id) }))
   ].sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
   if (!rows.length) {
     root.innerHTML = `<div class="empty-state"><p class="section-kicker">Your notifications</p><h3>All caught up.</h3><p>Order updates and Two Twenty announcements will appear here.</p></div>`;
@@ -813,9 +849,82 @@ function renderCustomerNotifications() {
     const actionUrl = String(item.actionUrl || "");
     const internal = actionUrl.startsWith("#");
     const image = item.productImage ? renderImage(imageUrl(item.productImage), item.productName || item.title, "notification-image") : "";
-    return `<article class="notification-card ${item.isRead ? "is-read" : "is-unread"}">${image}<div class="notification-copy"><div class="notification-heading"><strong>${escapeHtml(item.title || "Two Twenty update")}</strong><span>${escapeHtml(timestampDate(item.createdAt).toLocaleString())}</span></div><p>${escapeHtml(item.message || item.productDescription || "")}</p>${item.productDescription ? `<p class="notification-description">${escapeHtml(item.productDescription)}</p>` : ""}<div class="notification-actions">${item.actionLabel && actionUrl ? `<button class="button button-outline button-small" data-action="open-notification" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}" data-destination="${escapeHtml(actionUrl)}" data-internal="${internal}">${escapeHtml(item.actionLabel)}</button>` : ""}${!item.isRead ? `<button class="remove-link" data-action="mark-notification-read" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}">Mark as read</button>` : ""}</div></div></article>`;
+    return `<article class="notification-card ${item.isRead ? "is-read" : "is-unread"}" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}"><button class="notification-dismiss" type="button" data-action="dismiss-notification" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}" aria-label="Dismiss notification">×</button>${image}<div class="notification-copy"><div class="notification-heading"><strong>${escapeHtml(item.title || "Two Twenty update")}</strong><span>${escapeHtml(timestampDate(item.createdAt).toLocaleString())}</span></div><p>${escapeHtml(item.message || item.productDescription || "")}</p>${item.productDescription ? `<p class="notification-description">${escapeHtml(item.productDescription)}</p>` : ""}<div class="notification-actions">${item.actionLabel && actionUrl ? `<button class="button button-outline button-small" data-action="open-notification" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}" data-destination="${escapeHtml(actionUrl)}" data-internal="${internal}">${escapeHtml(item.actionLabel)}</button>` : ""}${!item.isRead ? `<button class="remove-link" data-action="mark-notification-read" data-notification-id="${escapeHtml(item.id)}" data-notification-source="${item.source}">Mark as read</button>` : ""}</div></div></article>`;
   }).join("")}</div>`;
 }
+
+async function dismissNotificationCard(card, direction) {
+  if (!card || card.dataset.dismissing === "true") return;
+  const { notificationId, notificationSource } = card.dataset;
+  if (!state.auth.user || !notificationId || !["personal", "announcement"].includes(notificationSource)) return;
+  card.dataset.dismissing = "true";
+  card.dataset.dismissDirection = direction;
+  card.classList.add("is-dismissing");
+  await new Promise(resolve => window.setTimeout(resolve, 220));
+  try {
+    await dismissNotification(state.auth.user.uid, notificationId, notificationSource === "announcement");
+    if (notificationSource === "announcement") {
+      state.announcementReads = [
+        ...state.announcementReads.filter(item => (item.announcementId || item.id) !== notificationId),
+        { id: notificationId, announcementId: notificationId, dismissedAt: Date.now() }
+      ];
+    } else {
+      state.customerNotifications = state.customerNotifications.filter(item => item.id !== notificationId);
+    }
+    renderCustomerNotifications();
+  } catch (error) {
+    card.classList.remove("is-dismissing");
+    delete card.dataset.dismissing;
+    delete card.dataset.dismissDirection;
+    showError(error);
+  }
+}
+
+const notificationSwipeStarts = new Map();
+const notificationTouchStarts = new Map();
+document.addEventListener("pointerdown", event => {
+  const card = event.target.closest(".notification-card");
+  if (!card || event.target.closest("button, a")) return;
+  notificationSwipeStarts.set(event.pointerId, { card, x: event.clientX, y: event.clientY });
+});
+document.addEventListener("pointerup", event => {
+  const start = notificationSwipeStarts.get(event.pointerId);
+  notificationSwipeStarts.delete(event.pointerId);
+  if (!start) return;
+  const dx = event.clientX - start.x;
+  const dy = event.clientY - start.y;
+  if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy)) {
+    void dismissNotificationCard(start.card, dx < 0 ? "left" : "right");
+  } else if (dy <= -55 && Math.abs(dy) > Math.abs(dx)) {
+    void dismissNotificationCard(start.card, "up");
+  }
+});
+document.addEventListener("pointercancel", event => notificationSwipeStarts.delete(event.pointerId));
+document.addEventListener("touchstart", event => {
+  const touch = event.changedTouches[0];
+  const card = event.target.closest(".notification-card");
+  if (!touch || !card || event.target.closest("button, a")) return;
+  notificationTouchStarts.set(touch.identifier, { card, x: touch.clientX, y: touch.clientY });
+}, { passive: true });
+document.addEventListener("touchend", event => {
+  for (const touch of event.changedTouches) {
+    const start = notificationTouchStarts.get(touch.identifier);
+    notificationTouchStarts.delete(touch.identifier);
+    if (!start) continue;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy)) {
+      event.preventDefault();
+      void dismissNotificationCard(start.card, dx < 0 ? "left" : "right");
+    } else if (dy <= -55 && Math.abs(dy) > Math.abs(dx)) {
+      event.preventDefault();
+      void dismissNotificationCard(start.card, "up");
+    }
+  }
+}, { passive: false });
+document.addEventListener("touchcancel", event => {
+  for (const touch of event.changedTouches) notificationTouchStarts.delete(touch.identifier);
+}, { passive: true });
 
 function customerRequestCard(request) {
   const items = Array.isArray(request.items) ? request.items : [];
@@ -935,7 +1044,7 @@ function adminShell() {
   const tabs = ["overview", "products", "inventory", "categories", "trending", "homepage", "website-mode", "requests", "orders", "preorders", "drivers", "notifications", "delivery", "settings"];
   app.innerHTML = `<section class="admin-page"><div class="admin-header"><div><p class="section-kicker">Two Twenty / Control room</p><h1>Admin dashboard</h1></div><a href="#home" class="text-link">View storefront ↗</a></div>
     <div class="admin-config-notice">${firebaseReady ? `Signed in as ${escapeHtml(state.auth.user?.email)}. Admin data permissions are enforced by Firestore rules.` : `Firebase is not connected. Create an administrator document for your Firebase Authentication UID in <code>admins/{UID}</code> with <code>role: "admin"</code>.`}</div>
-    <nav class="admin-tabs">${tabs.map(tab => `<button class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab === "delivery" ? "Delivery Settings" : tab === "drivers" ? "Drivers" : tab === "notifications" ? "Notifications" : tab === "website-mode" ? "Website Mode" : tab === "homepage" ? "Homepage Customization" : `${tab[0].toUpperCase()}${tab.slice(1)}`}</button>`).join("")}</nav><div id="admin-content"></div></section>`;
+    <nav class="admin-tabs" role="tablist" aria-label="Admin dashboard sections">${tabs.map(tab => `<button role="tab" aria-selected="${state.adminTab === tab}" class="admin-tab ${state.adminTab === tab ? "active" : ""}" data-admin-tab="${tab}">${tab === "delivery" ? "Delivery Settings" : tab === "drivers" ? "Drivers" : tab === "notifications" ? "Notifications" : tab === "website-mode" ? "Website Mode" : tab === "homepage" ? "Homepage Customization" : `${tab[0].toUpperCase()}${tab.slice(1)}`}</button>`).join("")}</nav><div id="admin-content" role="tabpanel"></div></section>`;
   renderAdminTab();
 }
 
@@ -1167,7 +1276,7 @@ function renderAdminLoading(tab) {
 }
 
 function renderAdminCategories() {
-  const categories = sortCategories(state.adminCategories);
+  const categories = sortCategories(state.adminCategories.filter(category => !isRemovedPresetCategory(category)));
   if (!categories.some(category => category.id === state.adminCategorySelection)) {
     state.adminCategorySelection = categories[0]?.id || "";
   }
@@ -1177,36 +1286,39 @@ function renderAdminCategories() {
     : [];
   const rows = categories.map(category => {
     const productCount = state.adminProducts.filter(product => product.categoryId === category.id).length;
-    const isDefault = isDefaultMainCategory(category);
     return `<tr>
-      <td><strong>${escapeHtml(category.name)}</strong>${isDefault ? ` <span class="default-category-badge">Default</span>` : ""}</td>
+      <td><strong>${escapeHtml(category.name)}</strong></td>
       <td>${productCount}</td>
       <td>${category.availability === "COMING SOON" ? `<span class="category-coming-soon">Coming soon</span>` : category.active === false ? "Inactive" : "Active"}</td>
       <td><div class="table-actions">
         <button class="table-action" type="button" data-select-category="${escapeHtml(category.id)}">Select</button>
         <button class="table-action" type="button" data-edit-category="${escapeHtml(category.id)}">Edit</button>
-        <button class="table-action" type="button" data-remove-category="${escapeHtml(category.id)}" ${isDefault ? "disabled title=\"Default categories are protected\"" : ""}>Delete</button>
+        <button class="table-action" type="button" data-remove-category="${escapeHtml(category.id)}">Delete</button>
       </div></td>
     </tr>`;
   }).join("");
-  return `<div class="admin-toolbar"><div><h2>Main categories</h2><p class="modal-footnote">All categories are top-level storefront categories. Existing product assignments are preserved.</p></div><div class="admin-toolbar-actions">
+  return `<div class="admin-toolbar"><div><h2>Store categories</h2><p class="modal-footnote">Manage the categories shown to customers and the products assigned to them.</p></div><div class="admin-toolbar-actions">
       <button class="button button-small" type="button" data-action="new-category">+ Add Category</button>
     </div></div>
     <div class="category-manager-grid">
-      <section class="analytics-panel category-manager-list"><h3>All main categories</h3>
-        ${categories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Products</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>No categories found. Add the defaults or create a category to get started.</p></div>`}
+      <section class="analytics-panel category-manager-list"><h3>All categories</h3>
+        ${categories.length ? `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Category</th><th>Products</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty-state"><p>No categories yet. Add a category to get started.</p></div>`}
       </section>
       <section class="analytics-panel category-products-panel"><h3>Products by category</h3>
-        ${categories.length ? `<label class="form-field">Select a category<select class="select" data-admin-category-select>${categories.map(category => `<option value="${escapeHtml(category.id)}" ${selectedCategory?.id === category.id ? "selected" : ""}>${escapeHtml(category.name)}${isDefaultMainCategory(category) ? " · Default" : ""}</option>`).join("")}</select></label>
+        ${categories.length ? `<label class="form-field">Select a category<select class="select" data-admin-category-select>${categories.map(category => `<option value="${escapeHtml(category.id)}" ${selectedCategory?.id === category.id ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}</select></label>
           <div class="admin-toolbar"><h4>${escapeHtml(selectedCategory?.name || "Selected category")}</h4><button class="button button-outline button-small" type="button" data-action="new-product" data-category-id="${escapeHtml(selectedCategory?.id || "")}" ${selectedCategory ? "" : "disabled"}>Add product to category</button></div>
           ${categoryProducts.length ? adminTableProducts(categoryProducts) : `<div class="empty-state"><p>No products are assigned to this category yet.</p></div>`}`
           : `<div class="empty-state"><p>Create or initialize a category to manage its products.</p></div>`}
       </section>
-    </div>
-    <details class="category-presets"><summary>Default category presets</summary><p class="modal-footnote">The four defaults are Men's, Women's, Unisex, and Accessories. This safely creates any missing defaults or protects matching existing categories without changing product assignments.</p><div class="default-category-presets">${DEFAULT_MAIN_CATEGORIES.map(category => `<span>${escapeHtml(category.name)}</span>`).join("")}</div><button class="button button-outline button-small" type="button" data-action="ensure-default-categories">Ensure default categories</button></details>`;
+    </div>`;
 }
 
 function renderAdminTab() {
+  document.querySelectorAll("[data-admin-tab]").forEach(button => {
+    const active = button.dataset.adminTab === state.adminTab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
   const root = document.querySelector("#admin-content");
   if (!root) return;
   if (!state.auth.isAdmin) {
@@ -1410,7 +1522,7 @@ function renderAdminTab() {
 function openProductForm(product = null, defaultCategoryId = "") {
   state.imageObjectUrls.forEach(URL.revokeObjectURL);
   state.imageObjectUrls = [];
-  const p = product || { name: "", description: "", price: "", categoryId: defaultCategoryId, images: [], variants: [], details: "", condition: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const p = product || { name: "", description: "", price: "", categoryId: defaultCategoryId, images: [], variants: [], details: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
   const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
@@ -1419,7 +1531,6 @@ function openProductForm(product = null, defaultCategoryId = "") {
       <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${categoryOptionGroups(state.adminCategories, p.categoryId, true)}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
-      <label class="form-field">Condition (optional)<input class="field" name="condition" maxlength="120" value="${escapeHtml(p.condition || "")}" placeholder="For example: New"></label>
       <label class="form-field">Product Wave Payment Link (optional)<input class="field" name="wavePaymentUrl" type="url" inputmode="url" placeholder="https://..." value="${escapeHtml(p.wavePaymentUrl || "")}"><small>Use the exact HTTPS Wave link configured for one unit at this product's current price. Checkout opens this link once per unit; the site does not change its amount.</small></label>
       ${p.wavePaymentConflict ? `<div class="form-field full admin-config-notice"><strong>Multiple Wave links were preserved privately for this product.</strong><p>The link above is the current admin-only link. New requests cannot be accepted until you review the choice. The alternatives are also preserved:</p>${p.preservedWavePaymentUrls.map((link, index) => `<p><a href="${escapeHtml(secureWavePaymentLink(link))}" target="_blank" rel="noopener noreferrer">${escapeHtml(link)}</a> <button class="button button-outline button-small" type="button" data-action="use-legacy-wave-link" data-wave-link="${escapeHtml(link)}">Use this link</button></p>`).join("")}<label class="form-field"><span><input type="checkbox" name="resolveWavePaymentConflict" required> I reviewed the links; use the link in the field above for future accepted orders. Other links remain preserved privately.</span></label></div>` : ""}
       <div class="form-field full"><span>Product images — enter paths to images committed to the website repository (e.g. assets/products/black-tshirt.jpg)</span><div id="product-images">${(p.images || []).map(image => `<div class="image-path-row" style="display:flex;gap:6px;margin:6px 0"><input class="field image-path" value="${escapeHtml(image)}" placeholder="assets/products/image.jpg"><button class="table-action" type="button" data-action="remove-image">Remove</button></div>`).join("")}</div><div class="form-actions"><button class="button button-outline button-small" type="button" data-action="add-image-path">Add image path</button></div><div class="file-preview" id="image-previews"></div></div>
@@ -1464,15 +1575,11 @@ function imageReferenceLoads(src) {
   });
 }
 
-function openCategoryForm(category = null, defaultSection = "other") {
+function openCategoryForm(category = null) {
   const nextDisplayOrder = Math.max(0, ...state.adminCategories.map(item => Number(item.displayOrder) || 0)) + 1;
-  const selectedSection = categorySections.some(([section]) => section === category?.section)
-    ? category.section
-    : categorySections.some(([section]) => section === defaultSection) ? defaultSection : "other";
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" data-stop>
     <div class="modal-title"><h2>${category ? "Edit category" : "Add category"}</h2><button class="close-button" data-action="close-overlay">×</button></div>
     <form id="category-form" data-category-id="${escapeHtml(category?.id || "")}">
-      <input type="hidden" name="section" value="${selectedSection}">
       <label class="form-field">Category name<input class="field" name="name" required value="${escapeHtml(category?.name || "")}"></label>
       <label class="form-field" style="margin-top:12px">Availability<select class="select" name="availability"><option value="ACTIVE" ${(category?.availability || "ACTIVE") === "ACTIVE" ? "selected" : ""}>Active</option><option value="COMING SOON" ${category?.availability === "COMING SOON" ? "selected" : ""}>Coming soon</option></select></label>
       <label class="form-field" style="margin-top:12px">Repository image path (optional)<input class="field category-image" name="image" value="${escapeHtml(category?.image || "")}" placeholder="assets/products/category.jpg"></label>
@@ -1487,10 +1594,6 @@ function openCategoryForm(category = null, defaultSection = "other") {
 
 function openCategoryRemovalForm(category) {
   const products = state.adminProducts.filter(product => product.categoryId === category.id);
-  if (isDefaultMainCategory(category)) {
-    notify("Default main categories are protected from deletion.", "error");
-    return;
-  }
   const destinations = sortCategories(state.adminCategories.filter(item => item.id !== category.id));
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-category-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Category management</p><h2 id="delete-category-title">Delete ${escapeHtml(category.name)}?</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
@@ -1536,8 +1639,8 @@ function route() {
   const [routeName, routeId] = state.route.split("?")[0].split("/");
   const backButton = document.querySelector("#back-button");
   if (backButton) backButton.hidden = routeName === "home";
-  menu.hidden = true;
-  document.querySelector("#menu-button").setAttribute("aria-expanded", "false");
+  setMobileMenuOpen(false);
+  updateBackButton();
   const testingGate = websiteMode() === "TESTING" && !state.auth.isAdmin;
   document.body.classList.toggle("testing-mode-public", testingGate);
   if (testingGate) {
@@ -1839,7 +1942,11 @@ document.addEventListener("click", async event => {
     const accountTab = event.target.closest("[data-account-tab]");
     if (accountTab) {
       state.accountTab = accountTab.dataset.accountTab;
-      document.querySelectorAll("[data-account-tab]").forEach(button => button.classList.toggle("active", button === accountTab));
+      document.querySelectorAll("[data-account-tab]").forEach(button => {
+        const active = button === accountTab;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+      });
       document.querySelectorAll("[data-account-panel]").forEach(panel => { panel.hidden = panel.dataset.accountPanel !== state.accountTab; });
       renderCustomerNotifications();
       return;
@@ -1930,7 +2037,7 @@ document.addEventListener("click", async event => {
   if (action === "close-overlay") {
     if (event.target === actionElement || actionElement.classList.contains("close-button") || actionElement.matches("a")
       || event.target.classList.contains("drawer-backdrop") || event.target.classList.contains("modal-backdrop")) {
-      overlay.innerHTML = "";
+      closeOverlay();
       state.checkoutItems = null;
       state.checkoutSourceKeys = [];
       state.emailVerification.inCheckout = false;
@@ -2004,7 +2111,7 @@ document.addEventListener("click", async event => {
     if (state.auth.user) startCustomerProfileWatch(state.auth.user.uid);
   } else if (action === "retry-account-data") {
     accountPage();
-  } else if (action === "continue-shopping") overlay.innerHTML = "";
+  } else if (action === "continue-shopping") closeOverlay();
   else if (action === "toggle-password") {
     const input = actionElement.closest(".form-field")?.querySelector('input[name="password"]');
     if (!input) return;
@@ -2024,13 +2131,13 @@ document.addEventListener("click", async event => {
         if (websiteMode() !== "FULL RELEASE") {
           const user = await loginAdminWithGoogle();
           state.auth = { ...state.auth, user, isAdmin: true, configured: true };
-          overlay.innerHTML = "";
+          closeOverlay();
           location.hash = "#admin";
           notify("Administrator access verified.", "success");
         } else {
           await loginWithGoogle();
           if (state.checkoutItems?.length) checkoutModal();
-          else overlay.innerHTML = "";
+          else closeOverlay();
           notify("You are signed in with Google.", "success");
         }
       } catch (error) {
@@ -2059,7 +2166,7 @@ document.addEventListener("click", async event => {
   }
   else if (action === "signout") {
     await withLoading(actionElement, "Signing out…", async () => {
-      try { await logoutCustomer(); overlay.innerHTML = ""; notify("You have signed out.", "success"); }
+      try { await logoutCustomer(); closeOverlay(); notify("You have signed out.", "success"); }
       catch (error) { showError(error); }
     });
   } else if (action === "send-email-verification") {
@@ -2086,7 +2193,11 @@ document.addEventListener("click", async event => {
     accountPage();
     state.accountTab = "orders";
     window.setTimeout(() => {
-      document.querySelectorAll("[data-account-tab]").forEach(button => button.classList.toggle("active", button.dataset.accountTab === "orders"));
+      document.querySelectorAll("[data-account-tab]").forEach(button => {
+        const active = button.dataset.accountTab === "orders";
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+      });
       document.querySelectorAll("[data-account-panel]").forEach(panel => { panel.hidden = panel.dataset.accountPanel !== "orders"; });
     }, 0);
     window.setTimeout(() => document.querySelector("#account-orders")?.scrollIntoView({ behavior: "smooth" }), 0);
@@ -2107,6 +2218,9 @@ document.addEventListener("click", async event => {
       } catch (error) { showError(error); }
     });
   }
+  else if (action === "dismiss-notification") {
+    void dismissNotificationCard(actionElement.closest(".notification-card"), "right");
+  }
   else if (action === "mark-notification-read" || action === "open-notification") {
     const announcement = actionElement.dataset.notificationSource === "announcement";
     const destination = actionElement.dataset.destination || "";
@@ -2116,7 +2230,7 @@ document.addEventListener("click", async event => {
     try {
       await markNotificationRead(state.auth.user.uid, actionElement.dataset.notificationId, announcement);
       if (action === "open-notification") {
-        overlay.innerHTML = "";
+        closeOverlay();
         if (isInternal && destination === "#account") {
           state.accountTab = "orders";
           accountPage();
@@ -2262,20 +2376,7 @@ document.addEventListener("click", async event => {
     const input = document.querySelector('#product-form [name="wavePaymentUrl"]');
     if (input) input.value = actionElement.dataset.waveLink || "";
   }
-  else if (action === "new-category") openCategoryForm(null, actionElement.dataset.categorySection || "other");
-  else if (action === "ensure-default-categories") {
-    await withLoading(actionElement, "Checking defaults…", async () => {
-      try {
-        const result = await ensureDefaultMainCategories(state.auth.isAdmin);
-        const message = result.created
-          ? `${result.created} default categor${result.created === 1 ? "y" : "ies"} added; existing category assignments were preserved.`
-          : result.protected
-            ? `Protected ${result.protected} existing default categor${result.protected === 1 ? "y" : "ies"}.`
-            : "All four default categories already exist and are protected.";
-        notify(message, "success");
-      } catch (error) { showError(error); }
-    });
-  }
+  else if (action === "new-category") openCategoryForm(null);
   else if (action === "add-delivery-zone") {
     document.querySelector("#delivery-zone-list")?.insertAdjacentHTML("beforeend", deliveryZoneSettingsRow());
   } else if (action === "remove-delivery-zone") {
@@ -2297,7 +2398,7 @@ document.addEventListener("click", async event => {
     });
   } else if (action === "open-saved-product") {
     const productId = actionElement.dataset.productId;
-    overlay.innerHTML = "";
+    closeOverlay();
     location.hash = productUrl(productId);
   }
   else if (action === "add-variant") {
@@ -2378,8 +2479,7 @@ document.addEventListener("click", async event => {
   } else if (action === "clear-filters") { state.filters = {}; shop(); }
   else if (action === "open-search") { location.hash = "#shop"; setTimeout(() => document.querySelector("#filter-search")?.focus(), 0); }
   else if (action === "toggle-menu") {
-    menu.hidden = !menu.hidden;
-    document.querySelector("#menu-button").setAttribute("aria-expanded", String(!menu.hidden));
+    setMobileMenuOpen(menu.hidden || !menu.classList.contains("is-open"));
   }
 });
 
@@ -2572,17 +2672,17 @@ document.addEventListener("submit", async event => {
         if (websiteMode() !== "FULL RELEASE") {
           if (!await isAuthorizedAdminAccount(user)) {
             await logoutCustomer();
-            overlay.innerHTML = "";
+            closeOverlay();
             notify("Customer sign-in is unavailable in this website mode. Only authorized administrators can sign in.", "error", 6500);
             return;
           }
           state.auth = { ...state.auth, user, isAdmin: true, configured: true };
-          overlay.innerHTML = "";
+          closeOverlay();
           location.hash = "#admin";
           notify("Administrator access verified.", "success");
         } else {
           if (state.checkoutItems?.length) checkoutModal();
-          else overlay.innerHTML = "";
+          else closeOverlay();
           notify("You are signed in.", "success");
         }
       }
@@ -2618,24 +2718,23 @@ document.addEventListener("submit", async event => {
         preorderLimit: data.get("preorderLimit"),
         expectedArrival: data.get("expectedArrival"),
         details: data.get("details"),
-        condition: data.get("condition"),
         wavePaymentUrl: data.get("wavePaymentUrl"),
         resolveWavePaymentConflict: data.has("resolveWavePaymentConflict"),
         sku: data.get("sku") || form.dataset.productId
       }, state.auth.isAdmin);
-      overlay.innerHTML = "";
+      closeOverlay();
       notify(form.dataset.productId ? "Product updated." : "Product created.", "success");
     } else if (form.id === "category-form") {
       const data = new FormData(form);
-      state.adminCategorySelection = await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), section: data.get("section"), availability: data.get("availability"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
-      overlay.innerHTML = "";
+      state.adminCategorySelection = await saveCategory({ id: form.dataset.categoryId, name: data.get("name"), availability: data.get("availability"), image: data.get("image"), description: data.get("description"), displayOrder: data.get("displayOrder"), active: data.has("active") }, state.auth.isAdmin);
+      closeOverlay();
       notify("Category saved.", "success");
     } else if (form.id === "category-delete-form") {
       const data = new FormData(form);
       const deletedCategoryId = form.dataset.categoryId;
       const result = await removeCategory(deletedCategoryId, state.auth.isAdmin, String(data.get("targetCategoryId") || ""));
       if (state.adminCategorySelection === deletedCategoryId) state.adminCategorySelection = "";
-      overlay.innerHTML = "";
+      closeOverlay();
       notify(result.moved
         ? `Category deleted; ${result.moved} product${result.moved === 1 ? " was" : "s were"} moved safely.`
         : "Category deleted.", "success");
@@ -2752,7 +2851,7 @@ document.addEventListener("submit", async event => {
         deliveryAddress: data.get("deliveryAddress"),
         customerNote: data.get("customerNote")
       }, data.get("reason"), state.auth.isAdmin);
-      overlay.innerHTML = "";
+      closeOverlay();
       notify("Order amendment approved and recorded.", "success");
     } else if (form.id === "request-review-form") {
       const data = new FormData(form);
@@ -2762,7 +2861,7 @@ document.addEventListener("submit", async event => {
         priceAgreement: data.has("priceAgreement"),
         resolutionNote: data.get("resolutionNote")
       }, state.auth.isAdmin);
-      overlay.innerHTML = "";
+      closeOverlay();
       notify(`Request accepted as order ${result.orderNumber}. Inventory was updated atomically.`, "success");
     } else if (form.id === "checkout-form") {
       await submitCheckout(form, event.submitter?.value === "Wave" ? "Wave" : "request");
@@ -2783,8 +2882,7 @@ document.addEventListener("submit", async event => {
 });
 
 document.querySelector("#menu-button").addEventListener("click", () => {
-  menu.hidden = !menu.hidden;
-  document.querySelector("#menu-button").setAttribute("aria-expanded", String(!menu.hidden));
+  setMobileMenuOpen(menu.hidden || !menu.classList.contains("is-open"));
 });
 document.querySelector("#search-button").addEventListener("click", () => { location.hash = "#shop"; setTimeout(() => document.querySelector("#filter-search")?.focus(), 40); });
 document.querySelector("#account-button").addEventListener("click", () => state.auth.user ? accountPage() : authModal("signin"));
@@ -2797,7 +2895,8 @@ window.addEventListener("hashchange", () => {
   window.requestAnimationFrame(() => app.classList.add("route-enter"));
   routeTransitionTimer = window.setTimeout(() => app.classList.remove("route-enter"), 260);
 });
-window.addEventListener("keydown", event => { if (event.key === "Escape") { overlay.innerHTML = ""; menu.hidden = true; } });
+window.addEventListener("keydown", event => { if (event.key === "Escape") { closeOverlay(); setMobileMenuOpen(false); } });
+window.addEventListener("scroll", updateBackButton, { passive: true });
 window.addEventListener("offline", () => {
   state.offline = true;
   if (!state.catalogReady && isStorefrontRoute(state.route)) {

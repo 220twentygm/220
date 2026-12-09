@@ -1,13 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildProductCategoryOrderUpdates, DEFAULT_MAIN_CATEGORIES, homepageImageReference, isDefaultMainCategory, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
 
-test("the four default main categories are protected from deletion", () => {
-  assert.deepEqual(DEFAULT_MAIN_CATEGORIES.map(category => category.name), ["Men's", "Women's", "Unisex", "Accessories"]);
-  assert.equal(isDefaultMainCategory({ id: "main-mens" }), true);
-  assert.equal(isDefaultMainCategory({ name: "WOMEN'S" }), true);
-  assert.equal(isDefaultMainCategory({ id: "custom", name: "Children's", isDefault: true }), true);
-  assert.equal(isDefaultMainCategory({ id: "custom", name: "Children's" }), false);
+test("category names normalize consistently for duplicate checks", () => {
   assert.equal(normalizeCategoryName("Women's"), "womens");
 });
 

@@ -433,12 +433,7 @@ body.testing-mode-public .announcement, body.testing-mode-public .site-header, b
 .category-manager-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 14px; margin: 12px 0; }
 .category-manager-grid .analytics-panel { min-width: 0; margin: 0; }
 .category-products-panel .admin-toolbar { margin: 14px 0; }
-.default-category-badge { display: inline-block; padding: 3px 6px; border: 1px solid var(--line); color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
 .button-danger { border-color: #b43e3e; color: #a62f2f; }
-.category-presets { margin: 0 0 16px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.category-presets summary { cursor: pointer; font-size: 11px; font-weight: 500; }
-.default-category-presets { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
-.default-category-presets span { padding: 6px 9px; border: 1px solid var(--line); background: var(--wash); font-size: 10px; }
 .admin-toolbar h2 { font-size: 17px; font-weight: 500; margin: 0; }
 .table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); }
 .admin-table { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 11px; }
@@ -675,3 +670,130 @@ button, .button, .table-action, .icon-button, .admin-tab, .social-links a, .soci
 .toast { border-radius: var(--radius-control); }
 .mobile-menu { border-radius: 0 0 var(--radius-card) var(--radius-card); }
 .skeleton-admin-stat, .skeleton-admin-field, .skeleton-admin-cell { border-radius: var(--radius-control); }
+
+:root {
+  --glass-fill: rgba(255,255,255,.72);
+  --glass-line: rgba(255,255,255,.7);
+  --glass-shadow: 0 16px 48px rgba(24,24,24,.08);
+}
+.site-header { background: rgba(255,255,255,.76); border-bottom-color: rgba(0,0,0,.08); transition: background .25s ease, box-shadow .25s ease; }
+.page-back-button.is-floating {
+  position: fixed;
+  z-index: 45;
+  left: max(16px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: 52px;
+  height: 52px;
+  min-height: 52px;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: 0 10px 28px rgba(0,0,0,.24);
+  animation: back-button-pop .22s cubic-bezier(.2,.8,.2,1) both;
+}
+.page-back-button.is-floating .back-label { display: none; }
+.page-back-button.is-floating > span:first-child { font-size: 23px; line-height: 1; }
+@keyframes back-button-pop { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
+.mobile-menu {
+  background: rgba(255,255,255,.82);
+  border-color: rgba(0,0,0,.08);
+  backdrop-filter: blur(24px) saturate(1.35);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  opacity: 0;
+  transform: translateY(-9px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .22s ease, transform .24s cubic-bezier(.2,.7,.2,1), visibility .24s;
+}
+.mobile-menu.is-open { opacity: 1; transform: none; visibility: visible; pointer-events: auto; }
+.mobile-menu[hidden] { display: none; }
+.mobile-menu a, .mobile-menu button { background: transparent; transition: color .18s ease, padding-left .18s ease; }
+.mobile-menu a:hover, .mobile-menu button:hover { color: #777; padding-left: 4px; }
+.account-tabs { background: rgba(255,255,255,.78); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.account-tabs button, .admin-tab { position: relative; border-bottom-color: transparent; transition: color .2s ease, background .2s ease; }
+.account-tabs button::after, .admin-tab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--ink);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform .24s cubic-bezier(.2,.7,.2,1);
+}
+.account-tabs button.active::after, .admin-tab.active::after { transform: scaleX(1); }
+.account-tabs button.active { border-color: transparent; }
+.admin-tab.active { border-color: transparent; }
+.account-panel:not([hidden]) { animation: panel-enter .24s ease both; }
+@keyframes panel-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.analytics-panel, .stat-card, .settings-section, .promo-settings-card, .request-admin-card, .driver-delivery-card,
+.notification-card, .empty-state, .store-notice {
+  background: var(--glass-fill);
+  border-color: rgba(23,23,23,.09);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(18px) saturate(1.12);
+  -webkit-backdrop-filter: blur(18px) saturate(1.12);
+}
+.notification-card { position: relative; padding-right: 42px; transition: opacity .22s ease, transform .22s cubic-bezier(.2,.7,.2,1), max-height .22s ease, padding .22s ease; }
+.notification-card.is-dismissing { opacity: 0; max-height: 0; overflow: hidden; padding-top: 0; padding-bottom: 0; border-bottom-color: transparent; }
+.notification-card.is-dismissing[data-dismiss-direction="left"] { transform: translateX(-36px) scale(.98); }
+.notification-card.is-dismissing[data-dismiss-direction="right"] { transform: translateX(36px) scale(.98); }
+.notification-card.is-dismissing[data-dismiss-direction="up"] { transform: translateY(-22px) scale(.98); }
+.notification-dismiss, .toast-dismiss {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(0,0,0,.1);
+  border-radius: 50%;
+  background: rgba(255,255,255,.76);
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform .18s ease, background .18s ease;
+}
+.notification-dismiss { position: absolute; top: 10px; right: 6px; }
+.notification-dismiss:hover, .toast-dismiss:hover { transform: scale(1.06); background: white; }
+.notification-copy { min-width: 0; }
+.modal-backdrop, .drawer-backdrop { background: rgba(17,17,17,.32); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); animation: backdrop-enter .22s ease both; }
+.modal-backdrop.is-closing, .drawer-backdrop.is-closing { animation: backdrop-leave .22s ease both; }
+.modal, .drawer {
+  background: rgba(255,255,255,.84);
+  border: 1px solid var(--glass-line);
+  box-shadow: 0 24px 70px rgba(0,0,0,.18);
+  backdrop-filter: blur(28px) saturate(1.2);
+  -webkit-backdrop-filter: blur(28px) saturate(1.2);
+  animation: glass-enter .24s cubic-bezier(.2,.7,.2,1) both;
+}
+.modal-backdrop.is-closing .modal, .drawer-backdrop.is-closing .drawer { animation: glass-leave .2s ease both; }
+.modal-title { background: rgba(255,255,255,.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+.checkout-payment-actions { background: rgba(255,255,255,.78); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+@keyframes backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes backdrop-leave { to { opacity: 0; } }
+@keyframes glass-enter { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes glass-leave { to { opacity: 0; transform: translateY(5px) scale(.985); } }
+.toast { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 12px 12px 12px 16px; background: rgba(23,23,23,.86); pointer-events: auto; backdrop-filter: blur(20px) saturate(1.15); -webkit-backdrop-filter: blur(20px) saturate(1.15); }
+.toast-message { flex: 1; min-width: 0; }
+.toast-dismiss { flex: 0 0 30px; border-color: rgba(255,255,255,.22); background: rgba(255,255,255,.12); color: white; }
+.toast-dismiss:hover { background: rgba(255,255,255,.24); }
+.toast-dismissing { opacity: 0; transform: translateX(28px) scale(.98); }
+.product-card, .category-tile, .stat-card, .analytics-panel, .promo-banner { transition: transform .24s cubic-bezier(.2,.7,.2,1), box-shadow .24s ease, border-color .2s ease; }
+.product-card:hover, .category-tile:hover { transform: translateY(-3px); }
+@media (max-width: 640px) {
+  .notification-card { gap: 9px; padding-right: 38px; }
+  .notification-dismiss { top: 7px; right: 3px; }
+  .page-back-button.is-floating { left: max(13px, env(safe-area-inset-left)); bottom: max(15px, env(safe-area-inset-bottom)); width: 50px; height: 50px; min-height: 50px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-back-button.is-floating, .account-panel:not([hidden]), .modal-backdrop, .drawer-backdrop, .modal, .drawer {
+    animation: none;
+  }
+  .mobile-menu, .account-tabs button::after, .admin-tab::after, .notification-card, .notification-dismiss,
+  .toast, .toast-dismiss, .product-card, .category-tile, .stat-card, .analytics-panel, .promo-banner {
+    transition: none;
+  }
+}
