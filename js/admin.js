@@ -300,6 +300,16 @@ export async function saveHomepageCustomization(changes = {}, isAdmin) {
   if (Object.prototype.hasOwnProperty.call(changes, "heroImage")) {
     homepage.heroImage = homepageImageReference(changes.heroImage);
   }
+  if (Object.prototype.hasOwnProperty.call(changes, "catalogueImages")) {
+    const images = changes.catalogueImages || {};
+    if (typeof images !== "object" || Array.isArray(images)) {
+      throw new Error("Catalogue images must be provided as a Men and Women image selection.");
+    }
+    homepage.catalogueImages = {
+      men: homepageImageReference(images.men),
+      women: homepageImageReference(images.women)
+    };
+  }
   if (Object.prototype.hasOwnProperty.call(changes, "trendingProductIds")) {
     const ids = [...new Set((Array.isArray(changes.trendingProductIds) ? changes.trendingProductIds : [])
       .map(value => String(value || "").trim()).filter(Boolean))];

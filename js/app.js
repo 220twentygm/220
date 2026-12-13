@@ -5,9 +5,11 @@ import { getItems, getCount, subscribeCart, addToCart, updateCartItem, changeCar
 import { notify } from "./notifications.js";
 import { gambianPhoneFromForm, gambianPhoneInput } from "./gambian-phone.js";
 import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, dismissNotification, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
-import { homepageImageReference, normalizeCategoryName } from "./admin-tools.js";
+import { homepageImageReference, isRemovedPresetCategory, visibleHomepageCategories } from "./admin-tools.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
+
+if (!firebaseReady) document.body.classList.remove("catalog-pending");
 
 const app = document.querySelector("#app");
 const overlay = document.querySelector("#overlay-root");
@@ -90,11 +92,6 @@ const selectedStoreSection = () => {
   const section = new URLSearchParams(location.hash.split("?")[1] || "").get("section");
   return ["men", "women"].includes(section) ? section : "";
 };
-const removedPresetCategoryIds = new Set(["main-mens", "main-womens", "main-unisex", "main-accessories"]);
-const isRemovedPresetCategory = category => typeof category === "string"
-  ? removedPresetCategoryIds.has(category)
-  : category?.isDefault === true || removedPresetCategoryIds.has(category?.id)
-    || ["mens", "womens", "unisex", "accessories"].includes(normalizeCategoryName(category?.name));
 const findProduct = id => (state.auth.isAdmin ? state.adminProducts.find(product => product.id === id) : state.products.find(product => product.id === id))
   || state.products.find(product => product.id === id)
   || state.adminProducts.find(product => product.id === id);
@@ -116,14 +113,14 @@ function openGenderPrompt(destination = location.hash || "#shop") {
   if (overlay.querySelector("[data-gender-prompt]")?.dataset.destination === target) return;
   const isProduct = target.startsWith("#product/");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal gender-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="gender-prompt-title" data-stop data-gender-prompt data-destination="${escapeHtml(target)}">
-    <div class="modal-title"><div><p class="section-kicker">Two Twenty / Collections</p><h2 id="gender-prompt-title">Choose a collection</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
-    <p class="page-description">${isProduct ? "Choose which collection to view this piece in. Availability can vary between collections." : "Choose which collection you would like to browse. Available pieces can vary between collections."}</p>
+    <div class="modal-title"><div><p class="section-kicker">Two Twenty / Catalogues</p><h2 id="gender-prompt-title">Choose a catalogue</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
+    <p class="page-description">${isProduct ? "Choose which catalogue to view this piece in. Availability can vary between catalogues." : "Choose which catalogue you would like to browse. Available pieces can vary between catalogues."}</p>
     <div class="gender-prompt-actions"><button class="button" data-action="choose-store-section" data-section="men" data-destination="${escapeHtml(target)}">Men</button><button class="button button-outline" data-action="choose-store-section" data-section="women" data-destination="${escapeHtml(target)}">Women</button></div>
   </section></div>`;
 }
 function showUnavailableProductSection(product, section) {
   const sectionLabel = section === "men" ? "Men" : "Women";
-  app.innerHTML = `<section class="page-shell"><div class="empty-state"><p class="section-kicker">Two Twenty / ${sectionLabel}</p><h2>${escapeHtml(product.name)} is not available in this collection yet.</h2><p>Please check back soon. Availability may differ between collections.</p><div class="form-actions"><a class="button" href="${productUrl(product.id)}">Choose another collection</a><a class="button button-outline" href="#shop?section=${section}">Browse ${sectionLabel}</a></div></div></section>`;
+  app.innerHTML = `<section class="page-shell"><div class="empty-state"><p class="section-kicker">Two Twenty / ${sectionLabel} catalogue</p><h2>${escapeHtml(product.name)} is not available in this catalogue yet.</h2><p>Please check back soon. Availability may differ between catalogues.</p><div class="form-actions"><a class="button" href="${productUrl(product.id)}">Choose another catalogue</a><a class="button button-outline" href="#shop?section=${section}">Browse ${sectionLabel}</a></div></div></section>`;
 }
 function requireProductSection(product) {
   if (state.auth.isAdmin) return true;
@@ -268,6 +265,7 @@ function updateCatalogLoad(name, fromCache) {
   state.catalogReady = Object.values(state.catalogLoads).every(Boolean);
   if (state.catalogReady) {
     state.catalogError = "";
+    document.body.classList.remove("catalog-pending");
     renderState();
   } else if (isStorefrontRoute(state.route)) {
     renderCatalogGate(state.route);
@@ -312,10 +310,27 @@ function collectionSection(title, kicker, products, linkText = "Shop all") {
 }
 
 function storeSectionTile(section, products) {
-  const count = products.filter(product => product.storeSection === section.id).length;
-  return `<a class="category-tile store-section-tile" href="#shop?section=${section.id}">
-    <span><strong>${section.label}</strong><small>Unisex collection · ${count} ${count === 1 ? "piece" : "pieces"}</small></span>
+  const homepage = state.settings.store?.homepage || {};
+  const assignedProducts = products.filter(product => product.storeSection === section.id);
+  const image = homepage.catalogueImages?.[section.id]
+    || assignedProducts.find(product => product.images?.some(Boolean))?.images?.find(Boolean)
+    || "";
+  const pieceLabel = assignedProducts.length === 1 ? "piece" : "pieces";
+  return `<a class="category-tile store-section-tile" data-catalogue-tile="${section.id}" href="#shop?section=${section.id}" aria-label="Browse the ${section.label} catalogue">
+    <img class="catalogue-tile-image" src="${escapeHtml(homepageHeroUrl(image))}" alt="" aria-hidden="true" loading="lazy" onload="this.classList.add('image-loaded')" onerror="this.onerror=null;this.src='${fallbackImage}'">
+    <span class="catalogue-tile-label"><strong>${section.label}</strong><small>${assignedProducts.length} ${pieceLabel}</small></span>
     <span class="store-section-arrow" aria-hidden="true">↗</span>
+  </a>`;
+}
+
+function storefrontCategoryTile(category) {
+  const productImage = state.products.find(product => product.categoryId === category.id)?.images?.find(Boolean);
+  const image = category.image || productImage || "";
+  const comingSoon = category.availability === "COMING SOON";
+  return `<a class="category-tile storefront-category-tile ${comingSoon ? "is-coming-soon" : ""}" href="#shop?category=${encodeURIComponent(category.id)}" aria-label="${escapeHtml(category.name)}${comingSoon ? ", coming soon" : ""}">
+    ${image ? renderImage(imageUrl(image), category.name) : ""}
+    <span class="category-tile-label"><strong>${escapeHtml(category.name)}</strong>${comingSoon ? `<small>Coming soon</small>` : ""}</span>
+    <span class="category-tile-arrow" aria-hidden="true">↗</span>
   </a>`;
 }
 
@@ -338,6 +353,7 @@ function home() {
   const arrivals = sortProductsByCategoryOrder(products.filter(item => item.newArrival)).slice(0, 4);
   const featured = sortProductsByCategoryOrder(products.filter(item => item.featured)).slice(0, 4);
   const storeSections = [{ id: "men", label: "Men" }, { id: "women", label: "Women" }];
+  const categories = sortCategories(visibleHomepageCategories(state.categories));
   const store = state.settings.store || {};
   const homepage = store.homepage || {};
   const trending = Array.isArray(homepage.trendingProductIds)
@@ -354,9 +370,10 @@ function home() {
     ${renderPromoBanners(homepage, store.slogan || "DIALED IN.")}
     ${collectionSection("Selected for you", "Two Twenty essentials", featured, "Explore")}
     ${trending.length ? collectionSection("Trending", "Picked by Two Twenty", trending, "Discover") : ""}
-    <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop Men &amp; Women</h2><p class="page-description">Unisex pieces, organized into two collections.</p></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
+    <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by catalogue</h2><p class="page-description">Browse unisex pieces in the Men or Women catalogue.</p></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
       <div class="category-grid store-section-grid">${storeSections.map(section => storeSectionTile(section, products)).join("")}</div>
     </section>
+    ${categories.length ? `<section class="section storefront-categories"><div class="section-head"><div><p class="section-kicker">Explore the store</p><h2>Shop by category</h2><p class="page-description">Browse the categories available at Two Twenty.</p></div></div><div class="category-grid">${categories.map(storefrontCategoryTile).join("")}</div></section>` : ""}
     <section class="brand-story" id="our-story">
       <div class="brand-story-heading"><p class="section-kicker">Our story / 220</p><h2>Four teenagers.<br>One idea: build it here.</h2></div>
       <div class="brand-story-copy"><p>Two Twenty began when four Gambian teenagers came together with a shared ambition: to see more contemporary fashion created at home. We saw a gap in visibility for Gambian design — not a lack of creativity — and decided not to wait for the future we wanted to see.</p><p>Our name comes from +220, The Gambia's international calling code. It is our signature of where we come from and a reminder that bold ideas can begin here and travel everywhere.</p><p>We are building a platform for Gambian style and showing the next generation that when something is missing, they can help create it — and help move our country forward.</p></div>
@@ -427,7 +444,7 @@ function shop() {
   }
   const unavailableCategory = state.categories.find(item => item.id === filter.category && item.availability === "COMING SOON");
   if (unavailableCategory) {
-    app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Collections</p><h1>${escapeHtml(unavailableCategory.name)} <span class="category-coming-soon">Coming soon</span></h1><p class="page-description">This collection is being prepared. Its products will be available here soon.</p></div></div><div class="empty-state"><p>This category is visible, but browsing is not available yet.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
+    app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Categories</p><h1>${escapeHtml(unavailableCategory.name)} <span class="category-coming-soon">Coming soon</span></h1><p class="page-description">This category is being prepared. Its products will be available here soon.</p></div></div><div class="empty-state"><p>This category is visible, but browsing is not available yet.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
     return;
   }
   if (filter.category && !filter.section && !state.auth.isAdmin) {
@@ -461,10 +478,10 @@ function shop() {
   const colors = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.color).filter(Boolean)))].sort();
   app.innerHTML = `<section class="page-shell">
     ${!firebaseReady ? `<div class="store-notice"><strong>Catalogue not connected.</strong> Add your Firebase web app configuration to <code>firebase-config.ts</code> to browse real products.</div>` : state.catalogError ? `<div class="store-notice"><strong>Could not load the catalogue.</strong> ${escapeHtml(state.catalogError)}</div>` : ""}
-    <div class="page-heading"><div><p class="section-kicker">220 / Collection</p><h1>${filter.section === "men" ? "Men" : filter.section === "women" ? "Women" : "All pieces"}</h1><p class="page-description">${filter.section ? "Unisex pieces, organized into this collection." : "Choose your size, colour, and the way you want to wear it."}</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
+    <div class="page-heading"><div><p class="section-kicker">220 / ${filter.section ? "Catalogue" : "Shop"}</p><h1>${filter.section === "men" ? "Men" : filter.section === "women" ? "Women" : "All pieces"}</h1><p class="page-description">${filter.section ? "Pieces assigned to this catalogue." : "Choose your size, colour, and the way you want to wear it."}</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
       <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.filter(item => !isRemovedPresetCategory(item)).map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
-      <select class="select" data-filter="section" aria-label="Shop section"><option value="">All sections</option><option value="men" ${filter.section === "men" ? "selected" : ""}>Men</option><option value="women" ${filter.section === "women" ? "selected" : ""}>Women</option></select>
+      <select class="select" data-filter="section" aria-label="Catalogue"><option value="">All catalogues</option><option value="men" ${filter.section === "men" ? "selected" : ""}>Men</option><option value="women" ${filter.section === "women" ? "selected" : ""}>Women</option></select>
       <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${categoryOptionGroups(state.categories, filter.category)}</select>
       <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
@@ -476,8 +493,8 @@ function shop() {
     </div>
     <div class="results-line">Search suggestions: product name, collection, colour or size.</div>
     ${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : categoryUnavailableInSection
-      ? `<div class="empty-state"><h2>${escapeHtml(categoryName(filter.category) || "This category")} is not available in the ${filter.section === "men" ? "Men" : "Women"} collection yet.</h2><p>Please check back soon. Availability may differ between collections.</p><div class="form-actions"><a class="button" href="#shop?category=${encodeURIComponent(filter.category)}">Choose another collection</a><a class="button button-outline" href="#shop?section=${filter.section}">Browse ${filter.section === "men" ? "Men" : "Women"}</a></div></div>`
-      : `<div class="empty-state"><h2>${filter.section ? `No pieces in the ${filter.section === "men" ? "Men" : "Women"} collection yet.` : "No pieces found."}</h2><p>${filter.section ? "New unisex pieces will appear here as they are assigned to this collection." : "Try another search or clear some filters."}</p><button class="button button-outline" data-action="clear-filters">Clear filters</button></div>`}
+      ? `<div class="empty-state"><h2>${escapeHtml(categoryName(filter.category) || "This category")} is not available in the ${filter.section === "men" ? "Men" : "Women"} catalogue yet.</h2><p>Please check back soon. Availability may differ between catalogues.</p><div class="form-actions"><a class="button" href="#shop?category=${encodeURIComponent(filter.category)}">Choose another catalogue</a><a class="button button-outline" href="#shop?section=${filter.section}">Browse ${filter.section === "men" ? "Men" : "Women"}</a></div></div>`
+      : `<div class="empty-state"><h2>${filter.section ? `No pieces in the ${filter.section === "men" ? "Men" : "Women"} catalogue yet.` : "No pieces found."}</h2><p>${filter.section ? "New pieces will appear here as they are assigned to this catalogue." : "Try another search or clear some filters."}</p><button class="button button-outline" data-action="clear-filters">Clear filters</button></div>`}
     </section>`;
 }
 
@@ -816,7 +833,7 @@ function startCustomerProfileWatch(uid) {
     state.stopCustomerProfile = null;
     state.customerProfileReady = true;
     state.customerProfileError = errorMessageForUser(error);
-    showError(error);
+    console.error("Could not load the customer profile.", error);
     renderCustomerProfile();
   });
 }
@@ -841,7 +858,7 @@ function startSavedProductsWatch(uid) {
     state.stopSavedProducts = null;
     state.savedProductsReady = true;
     state.savedProductsError = errorMessageForUser(error);
-    showError(error);
+    console.error("Could not load saved products.", error);
     renderSavedProducts();
   });
 }
@@ -1164,8 +1181,8 @@ function openOrderRequestReview(request) {
 }
 
 function adminTableProducts(products) {
-  const sectionName = product => product.storeSection === "men" ? "Men" : product.storeSection === "women" ? "Women" : "Unassigned";
-  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Total stock</th><th>Status</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${products.map(product => `<tr><td><div class="table-product">${renderImage(imageFor(product), product.name)}<span>${escapeHtml(product.name)}<br><small>${escapeHtml(sectionName(product))} · ${escapeHtml(categoryName(product.categoryId) || "Uncategorised")}</small></span></div></td><td>${money(product.price)}</td><td>${stockTotal(product)}</td><td>${product.active === false ? "Inactive" : stockStatus(product)}</td><td>${product.featured ? "Featured " : ""}${product.newArrival ? "New" : ""}${product.preorderEnabled ? " · Pre-order" : ""}</td><td><div class="table-actions"><button class="table-action" data-edit-product="${escapeHtml(product.id)}">Edit</button><button class="table-action" data-hide-product="${escapeHtml(product.id)}">${product.active === false ? "Restore" : "Deactivate"}</button><button class="table-action" data-delete-product="${escapeHtml(product.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>`;
+  const catalogueName = product => product.storeSection === "men" ? "Men catalogue" : product.storeSection === "women" ? "Women catalogue" : "Unassigned";
+  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Total stock</th><th>Status</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${products.map(product => `<tr><td><div class="table-product">${renderImage(imageFor(product), product.name)}<span>${escapeHtml(product.name)}<br><small>${escapeHtml(catalogueName(product))} · ${escapeHtml(categoryName(product.categoryId) || "Uncategorised")}</small></span></div></td><td>${money(product.price)}</td><td>${stockTotal(product)}</td><td>${product.active === false ? "Inactive" : stockStatus(product)}</td><td>${product.featured ? "Featured " : ""}${product.newArrival ? "New" : ""}${product.preorderEnabled ? " · Pre-order" : ""}</td><td><div class="table-actions"><button class="table-action" data-edit-product="${escapeHtml(product.id)}">Edit</button><button class="table-action" data-hide-product="${escapeHtml(product.id)}">${product.active === false ? "Restore" : "Deactivate"}</button><button class="table-action" data-delete-product="${escapeHtml(product.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function analyticsStart(period, now = new Date()) {
@@ -1266,7 +1283,14 @@ function renderTrendingAdmin() {
 
 function renderHomepageCustomization() {
   const savedImage = state.settings.store?.homepage?.heroImage || "";
-  return `<div class="admin-toolbar"><div><h2>Homepage customization</h2><p class="modal-footnote">Use an HTTPS image URL or a raster image committed under <code>public/</code> (enter its served path, such as <code>images/hero.jpg</code>). Direct uploads are not enabled; this avoids introducing paid storage.</p></div></div><section class="homepage-customization"><div class="homepage-hero-preview"><img id="homepage-hero-preview" src="${escapeHtml(homepageHeroUrl(savedImage))}" alt="Current homepage hero preview" referrerpolicy="no-referrer"></div><form id="homepage-hero-form" class="settings-form"><label class="form-field full">Hero image URL or public asset path<input class="field" name="heroImage" maxlength="2048" value="${escapeHtml(savedImage)}" placeholder="images/two-twenty-campaign.jpg or https://..."></label><p class="modal-footnote">The image must be available over HTTPS. Storefront layout, headline, and buttons stay unchanged.</p><div class="form-actions"><button class="button button-outline" type="button" data-action="preview-hero-image">Preview</button><button class="button" type="submit">Save image</button><button class="button button-outline" type="button" data-action="cancel-hero-image">Cancel</button><button class="table-action" type="button" data-action="restore-hero-image">Restore default image</button></div></form></section>`;
+  const catalogueImages = state.settings.store?.homepage?.catalogueImages || {};
+  return `<div class="admin-toolbar"><div><h2>Homepage customization</h2><p class="modal-footnote">Use an HTTPS image URL or a raster image committed under <code>public/</code> (enter its served path, such as <code>images/hero.jpg</code>). Direct uploads are not enabled; this avoids introducing paid storage.</p></div></div>
+    <section class="homepage-customization"><div class="homepage-hero-preview"><img id="homepage-hero-preview" src="${escapeHtml(homepageHeroUrl(savedImage))}" alt="Current homepage hero preview" referrerpolicy="no-referrer"></div><form id="homepage-hero-form" class="settings-form"><label class="form-field full">Hero image URL or public asset path<input class="field" name="heroImage" maxlength="2048" value="${escapeHtml(savedImage)}" placeholder="images/two-twenty-campaign.jpg or https://..."></label><p class="modal-footnote">The image must be available over HTTPS. Storefront layout, headline, and buttons stay unchanged.</p><div class="form-actions"><button class="button button-outline" type="button" data-action="preview-hero-image">Preview</button><button class="button" type="submit">Save image</button><button class="button button-outline" type="button" data-action="cancel-hero-image">Cancel</button><button class="table-action" type="button" data-action="restore-hero-image">Restore default image</button></div></form></section>
+    <section class="settings-section catalogue-image-settings"><div class="settings-section-heading"><div><h3>Men &amp; Women catalogue images</h3><p>Choose the images shown on the homepage catalogue tiles.</p></div></div>
+      <form id="catalogue-images-form" class="settings-form"><div class="catalogue-image-grid">
+        ${["men", "women"].map(section => `<label class="form-field catalogue-image-field">${section === "men" ? "Men" : "Women"} catalogue image<input class="field" type="text" name="${section}Image" data-catalogue-image="${section}" maxlength="2048" value="${escapeHtml(catalogueImages[section] || "")}" placeholder="images/${section}-catalogue.jpg or https://..."><span class="catalogue-image-preview"><img data-catalogue-image-preview="${section}" src="${escapeHtml(homepageHeroUrl(catalogueImages[section]))}" alt="${section === "men" ? "Men" : "Women"} catalogue preview" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${fallbackImage}'"></span></label>`).join("")}
+      </div><p class="modal-footnote">Leave an image blank to use the catalogue's first product image, or the storefront fallback if the catalogue is empty.</p><div class="form-actions"><button class="button" type="submit">Save catalogue images</button></div></form>
+    </section>`;
 }
 
 function renderWebsiteModeSettings() {
@@ -1586,7 +1610,7 @@ function openProductForm(product = null, defaultCategoryId = "") {
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <form id="product-form" data-product-id="${escapeHtml(p.id || "")}"><div class="form-grid">
       <label class="form-field">Product name<input class="field" name="name" required value="${escapeHtml(p.name)}"></label><label class="form-field">Price (GMD)<input class="field" name="price" type="number" min="0" step="0.01" required value="${escapeHtml(p.price)}"></label>
-      <label class="form-field">Store section<select class="select" name="storeSection"><option value="" ${!["men", "women"].includes(p.storeSection) ? "selected" : ""}>Unassigned</option><option value="men" ${p.storeSection === "men" ? "selected" : ""}>Men</option><option value="women" ${p.storeSection === "women" ? "selected" : ""}>Women</option></select><small>Products are unisex; this only controls which storefront collection displays them.</small></label>
+      <label class="form-field">Catalogue<select class="select" name="storeSection"><option value="" ${!["men", "women"].includes(p.storeSection) ? "selected" : ""}>Unassigned</option><option value="men" ${p.storeSection === "men" ? "selected" : ""}>Men catalogue</option><option value="women" ${p.storeSection === "women" ? "selected" : ""}>Women catalogue</option></select><small>Choose which catalogue displays this product. Product categories are managed separately.</small></label>
       <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${categoryOptionGroups(state.adminCategories, p.categoryId, true)}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
@@ -1631,6 +1655,18 @@ function imageReferenceLoads(src) {
     image.onload = () => { window.clearTimeout(timer); resolve(true); };
     image.onerror = () => { window.clearTimeout(timer); resolve(false); };
     image.src = imageUrl(src);
+  });
+}
+
+function homepageImageReferenceLoads(reference) {
+  if (!reference) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const image = new Image();
+    const timer = window.setTimeout(() => resolve(false), 10000);
+    image.onload = () => { window.clearTimeout(timer); resolve(true); };
+    image.onerror = () => { window.clearTimeout(timer); resolve(false); };
+    image.referrerPolicy = "no-referrer";
+    image.src = homepageHeroUrl(reference);
   });
 }
 
@@ -1690,7 +1726,7 @@ function updateMenu() {
   if (adminLink) adminLink.hidden = !state.auth.isAdmin;
   const footerAdminLink = document.querySelector("#admin-footer-nav");
   if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
-  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop?filter=category">Collections</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}${unreadNotificationCount() ? ` (${unreadNotificationCount()} unread)` : ""}</a><button data-action="signout">Sign out</button>` : websiteMode() === "BETA" ? `<button data-action="open-signin">Administrator sign in</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isDeliveryAgent ? `<a href="#driver">Driver dashboard</a>` : ""}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+  menu.innerHTML = `<a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop">Categories</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}${unreadNotificationCount() ? ` (${unreadNotificationCount()} unread)` : ""}</a><button data-action="signout">Sign out</button>` : websiteMode() === "BETA" ? `<button data-action="open-signin">Administrator sign in</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isDeliveryAgent ? `<a href="#driver">Driver dashboard</a>` : ""}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
 }
 
 function route() {
@@ -2643,6 +2679,11 @@ document.addEventListener("input", event => {
     const root = document.querySelector("#category-image-preview");
     if (root) root.innerHTML = event.target.value.trim() ? renderImage(imageUrl(event.target.value.trim()), "Category image preview") : "";
   }
+  const catalogueImage = event.target.closest("[data-catalogue-image]");
+  if (catalogueImage) {
+    const preview = document.querySelector(`[data-catalogue-image-preview="${catalogueImage.dataset.catalogueImage}"]`);
+    if (preview) preview.src = homepageHeroUrl(catalogueImage.value.trim());
+  }
 });
 
 document.addEventListener("change", event => {
@@ -2833,16 +2874,23 @@ document.addEventListener("submit", async event => {
     } else if (form.id === "homepage-hero-form") {
       const data = new FormData(form);
       const image = homepageImageReference(data.get("heroImage"));
-      if (image && !await new Promise(resolve => {
-        const probe = new Image();
-        const timer = window.setTimeout(() => resolve(false), 8000);
-        probe.onload = () => { window.clearTimeout(timer); resolve(true); };
-        probe.onerror = () => { window.clearTimeout(timer); resolve(false); };
-        probe.referrerPolicy = "no-referrer";
-        probe.src = homepageHeroUrl(image);
-      })) throw new Error("The hero image could not be loaded. Check the URL or public asset path.");
+      if (!await homepageImageReferenceLoads(image)) throw new Error("The hero image could not be loaded. Check the URL or public asset path.");
       await saveHomepageCustomization({ heroImage: image }, state.auth.isAdmin);
       notify("Homepage hero image saved.", "success");
+    } else if (form.id === "catalogue-images-form") {
+      const data = new FormData(form);
+      const catalogueImages = {
+        men: homepageImageReference(data.get("menImage")),
+        women: homepageImageReference(data.get("womenImage"))
+      };
+      const loaded = await Promise.all([
+        homepageImageReferenceLoads(catalogueImages.men),
+        homepageImageReferenceLoads(catalogueImages.women)
+      ]);
+      if (!loaded[0]) throw new Error("The Men catalogue image could not be loaded. Check its URL or public asset path.");
+      if (!loaded[1]) throw new Error("The Women catalogue image could not be loaded. Check its URL or public asset path.");
+      await saveHomepageCustomization({ catalogueImages }, state.auth.isAdmin);
+      notify("Catalogue images saved.", "success");
     } else if (form.id === "website-mode-form") {
       const data = new FormData(form);
       const selectedMode = String(data.get("websiteMode") || "");
@@ -3058,7 +3106,7 @@ watchAuth(authState => {
     }, error => {
       state.notificationsReady = true;
       state.notificationError = errorMessageForUser(error);
-      showError(error);
+      console.error("Could not load customer notifications.", error);
       renderCustomerNotifications();
     });
   }
@@ -3066,7 +3114,7 @@ watchAuth(authState => {
     state.stopCustomerDeliveries = watchCustomerDeliveries(nextUid, deliveries => {
       state.customerDeliveryInfo = deliveries;
       renderCustomerOrders();
-    }, error => showError(error));
+    }, error => console.error("Could not load customer delivery updates.", error));
   }
   if (nextUid && firebaseReady && !state.stopDeliveryAgent) {
     state.stopDeliveryAgent = watchDeliveryAgent(nextUid, active => {
@@ -3089,7 +3137,7 @@ watchAuth(authState => {
     });
   }
   updateMenu();
-  if (authState.error) notify("Unable to verify admin permissions.", "error");
+  if (authState.error) console.error("Admin access could not be verified; continuing without administrator privileges.", authState.error);
   if (authState.isAdmin) startAdminListeners();
   else {
     state.stopAdminOrders?.(); state.stopAdminPreorders?.(); state.stopAdminRequests?.();

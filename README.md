@@ -2,6 +2,8 @@
 
 A responsive Two Twenty (220) clothing storefront hosted on GitHub Pages and backed by Firebase Authentication and Cloud Firestore on the Spark plan. The storefront does not call Cloud Functions. Product imagery is served from files committed to this repository; Firebase Storage is not used.
 
+The homepage separates Men and Women catalogues from product categories. Administrators assign products to a catalogue, manage categories (including Coming soon listings), and set catalogue tile imagery from the Homepage tab.
+
 ## Run locally
 
 ```powershell

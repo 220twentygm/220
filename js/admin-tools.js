@@ -2,6 +2,19 @@ export function normalizeCategoryName(value) {
   return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+const removedPresetCategoryIds = new Set(["main-mens", "main-womens", "main-unisex", "main-accessories"]);
+
+export function isRemovedPresetCategory(category) {
+  return typeof category === "string"
+    ? removedPresetCategoryIds.has(category)
+    : category?.isDefault === true || removedPresetCategoryIds.has(category?.id);
+}
+
+export function visibleHomepageCategories(categories) {
+  if (!Array.isArray(categories)) throw new Error("Categories must be provided as a list.");
+  return categories.filter(category => category?.active !== false && !isRemovedPresetCategory(category));
+}
+
 export function buildProductCategoryOrderUpdates(products) {
   if (!Array.isArray(products)) throw new Error("Products must be provided as a list.");
   const groups = new Map();

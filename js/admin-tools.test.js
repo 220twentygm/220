@@ -1,9 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName, visibleHomepageCategories } from "./admin-tools.js";
 
 test("category names normalize consistently for duplicate checks", () => {
   assert.equal(normalizeCategoryName("Women's"), "womens");
+});
+
+test("homepage categories include active coming-soon categories but exclude hidden presets", () => {
+  const categories = [
+    { id: "tees", name: "T-Shirts", active: true, availability: "COMING SOON" },
+    { id: "accessories", name: "Accessories", active: true },
+    { id: "hidden", name: "Hidden", active: false },
+    { id: "main-mens", name: "Men", active: true },
+    { id: "legacy-default", name: "Legacy preset", active: true, isDefault: true }
+  ];
+
+  assert.deepEqual(visibleHomepageCategories(categories), categories.slice(0, 2));
+  assert.throws(() => visibleHomepageCategories(null), /Categories must be provided as a list/);
 });
 
 test("product ordering restarts for each category and retains category assignments", () => {
