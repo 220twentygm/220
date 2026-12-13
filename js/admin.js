@@ -63,6 +63,8 @@ export async function saveProduct(product, isAdmin) {
   const images = Array.isArray(product.images) ? product.images.filter(Boolean).map(image => String(image).trim()) : [];
   if (!images.every(repositoryImagePath)) throw new Error("Use repository image paths such as assets/products/black-hoodie.jpg. Local computer paths and external URLs are not supported.");
   const categoryId = String(product.categoryId || "");
+  const storeSection = String(product.storeSection || "");
+  if (!["", "men", "women"].includes(storeSection)) throw new Error("Choose Men, Women, or leave the product unassigned.");
   const active = product.active !== false;
   const comingSoon = product.comingSoon === true;
   const categorySnapshot = categoryId ? await getDoc(doc(db, "categories", categoryId)) : null;
@@ -81,6 +83,7 @@ export async function saveProduct(product, isAdmin) {
     description: String(product.description || "").trim(),
     price: Number(product.price),
     categoryId,
+    storeSection,
     storefrontVisible,
     images,
     variants: variants.map(item => ({

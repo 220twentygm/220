@@ -86,6 +86,10 @@ const whatsappMessageLink = message => {
 };
 const productUrl = id => `#product/${encodeURIComponent(id)}`;
 const path = () => location.hash.replace(/^#/, "") || "home";
+const selectedStoreSection = () => {
+  const section = new URLSearchParams(location.hash.split("?")[1] || "").get("section");
+  return ["men", "women"].includes(section) ? section : "";
+};
 const removedPresetCategoryIds = new Set(["main-mens", "main-womens", "main-unisex", "main-accessories"]);
 const isRemovedPresetCategory = category => typeof category === "string"
   ? removedPresetCategoryIds.has(category)
@@ -107,6 +111,33 @@ const preorderRemaining = product => Math.max(0, Number(product?.preorderLimit |
 const productById = id => (state.auth.isAdmin ? state.adminProducts.find(item => item.id === id) : state.products.find(item => item.id === id))
   || state.products.find(item => item.id === id)
   || state.adminProducts.find(item => item.id === id);
+function openGenderPrompt(destination = location.hash || "#shop") {
+  const target = destination.startsWith("#") ? destination : `#${destination}`;
+  if (overlay.querySelector("[data-gender-prompt]")?.dataset.destination === target) return;
+  const isProduct = target.startsWith("#product/");
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal gender-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="gender-prompt-title" data-stop data-gender-prompt data-destination="${escapeHtml(target)}">
+    <div class="modal-title"><div><p class="section-kicker">Two Twenty / Collections</p><h2 id="gender-prompt-title">Choose a collection</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
+    <p class="page-description">${isProduct ? "Choose which collection to view this piece in. Availability can vary between collections." : "Choose which collection you would like to browse. Available pieces can vary between collections."}</p>
+    <div class="gender-prompt-actions"><button class="button" data-action="choose-store-section" data-section="men" data-destination="${escapeHtml(target)}">Men</button><button class="button button-outline" data-action="choose-store-section" data-section="women" data-destination="${escapeHtml(target)}">Women</button></div>
+  </section></div>`;
+}
+function showUnavailableProductSection(product, section) {
+  const sectionLabel = section === "men" ? "Men" : "Women";
+  app.innerHTML = `<section class="page-shell"><div class="empty-state"><p class="section-kicker">Two Twenty / ${sectionLabel}</p><h2>${escapeHtml(product.name)} is not available in this collection yet.</h2><p>Please check back soon. Availability may differ between collections.</p><div class="form-actions"><a class="button" href="${productUrl(product.id)}">Choose another collection</a><a class="button button-outline" href="#shop?section=${section}">Browse ${sectionLabel}</a></div></div></section>`;
+}
+function requireProductSection(product) {
+  if (state.auth.isAdmin) return true;
+  const section = selectedStoreSection();
+  if (!section) {
+    openGenderPrompt();
+    return false;
+  }
+  if (product.storeSection !== section) {
+    showUnavailableProductSection(product, section);
+    return false;
+  }
+  return true;
+}
 const mergeAdminPaymentLinks = products => products.map(product => {
   const paymentLink = state.productPaymentLinks.find(item => item.id === product.id);
   const legacyWavePaymentUrl = typeof product.wavePaymentUrl === "string" ? product.wavePaymentUrl.trim() : "";
@@ -159,12 +190,21 @@ const showError = error => {
 };
 function closeOverlay() {
   const current = overlay.firstElementChild;
-  if (!current) return;
+  if (!current) {
+    setAccountModalScrollLock(false);
+    return;
+  }
   current.classList.add("is-closing");
   const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
   window.setTimeout(() => {
     if (current.parentNode === overlay) overlay.innerHTML = "";
+    setAccountModalScrollLock(Boolean(overlay.querySelector(".account-modal")));
   }, delay);
+}
+
+function setAccountModalScrollLock(locked) {
+  document.documentElement.classList.toggle("account-modal-open", locked);
+  document.body.classList.toggle("account-modal-open", locked);
 }
 
 function revealInitialLoader() {
@@ -271,12 +311,12 @@ function collectionSection(title, kicker, products, linkText = "Shop all") {
   </section>`;
 }
 
-function categoryTile(item) {
-  const comingSoon = item.availability === "COMING SOON";
-  const contents = `${item.image ? renderImage(imageUrl(item.image), item.name) : ""}<span>${escapeHtml(item.name)}${comingSoon ? ` <small class="category-coming-soon">Coming soon</small>` : ""}</span>`;
-  return comingSoon
-    ? `<div class="category-tile category-tile-disabled" aria-disabled="true">${contents}</div>`
-    : `<a class="category-tile" href="#shop?category=${encodeURIComponent(item.id)}">${contents}</a>`;
+function storeSectionTile(section, products) {
+  const count = products.filter(product => product.storeSection === section.id).length;
+  return `<a class="category-tile store-section-tile" href="#shop?section=${section.id}">
+    <span><strong>${section.label}</strong><small>Unisex collection · ${count} ${count === 1 ? "piece" : "pieces"}</small></span>
+    <span class="store-section-arrow" aria-hidden="true">↗</span>
+  </a>`;
 }
 
 function renderPromoBanners(homepage = {}, slogan = "DIALED IN.") {
@@ -297,7 +337,7 @@ function home() {
   const products = activeProducts();
   const arrivals = sortProductsByCategoryOrder(products.filter(item => item.newArrival)).slice(0, 4);
   const featured = sortProductsByCategoryOrder(products.filter(item => item.featured)).slice(0, 4);
-  const categories = sortCategories(state.categories.filter(category => !isRemovedPresetCategory(category)));
+  const storeSections = [{ id: "men", label: "Men" }, { id: "women", label: "Women" }];
   const store = state.settings.store || {};
   const homepage = store.homepage || {};
   const trending = Array.isArray(homepage.trendingProductIds)
@@ -314,8 +354,8 @@ function home() {
     ${renderPromoBanners(homepage, store.slogan || "DIALED IN.")}
     ${collectionSection("Selected for you", "Two Twenty essentials", featured, "Explore")}
     ${trending.length ? collectionSection("Trending", "Picked by Two Twenty", trending, "Discover") : ""}
-    <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop by category</h2></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
-      ${categories.length ? `<div class="category-grid">${categories.map(categoryTile).join("")}</div>` : `<div class="empty-state"><h3>Collections take shape here.</h3><p>Categories created in the admin dashboard will appear here automatically.</p></div>`}
+    <section class="section"><div class="section-head"><div><p class="section-kicker">Find your fit</p><h2>Shop Men &amp; Women</h2><p class="page-description">Unisex pieces, organized into two collections.</p></div><a class="text-link" href="#shop">All pieces &nbsp;↗</a></div>
+      <div class="category-grid store-section-grid">${storeSections.map(section => storeSectionTile(section, products)).join("")}</div>
     </section>
     <section class="brand-story" id="our-story">
       <div class="brand-story-heading"><p class="section-kicker">Our story / 220</p><h2>Four teenagers.<br>One idea: build it here.</h2></div>
@@ -363,9 +403,11 @@ function storePoliciesPage() {
 
 function getShopFilters() {
   const hashQuery = location.hash.includes("?") ? new URLSearchParams(location.hash.split("?")[1]) : new URLSearchParams();
+  const requestedSection = hashQuery.get("section");
   return {
     search: state.filters.search ?? hashQuery.get("q") ?? "",
-    category: state.filters.category ?? hashQuery.get("category") ?? "",
+    category: hashQuery.get("category") ?? "",
+    section: ["men", "women"].includes(requestedSection) ? requestedSection : "",
     size: state.filters.size ?? "",
     color: state.filters.color ?? "",
     availability: state.filters.availability ?? "",
@@ -388,9 +430,14 @@ function shop() {
     app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Collections</p><h1>${escapeHtml(unavailableCategory.name)} <span class="category-coming-soon">Coming soon</span></h1><p class="page-description">This collection is being prepared. Its products will be available here soon.</p></div></div><div class="empty-state"><p>This category is visible, but browsing is not available yet.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
     return;
   }
+  if (filter.category && !filter.section && !state.auth.isAdmin) {
+    openGenderPrompt();
+    return;
+  }
   const products = activeProducts().filter(product => {
     const text = `${product.name} ${product.description} ${categoryName(product.categoryId)} ${(product.variants || []).map(item => `${item.size} ${item.color}`).join(" ")}`.toLowerCase();
     return (!filter.search || text.includes(filter.search.toLowerCase()))
+      && (!filter.section || product.storeSection === filter.section)
       && (!filter.category || product.categoryId === filter.category)
       && (!filter.size || (product.variants || []).some(item => item.size.toLowerCase() === filter.size.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
       && (!filter.color || (product.variants || []).some(item => item.color.toLowerCase() === filter.color.toLowerCase() && (filter.availability !== "available" || item.stock > 0)))
@@ -408,13 +455,16 @@ function shop() {
         : categoryOrder(a.categoryId) - categoryOrder(b.categoryId)
           || (Number(a.displayOrder) || 0) - (Number(b.displayOrder) || 0)
           || timestampMillis(a.createdAt) - timestampMillis(b.createdAt));
+  const categoryUnavailableInSection = filter.category && filter.section && !activeProducts().some(product =>
+    product.categoryId === filter.category && product.storeSection === filter.section);
   const sizes = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.size).filter(Boolean)))].sort();
   const colors = [...new Set(activeProducts().flatMap(item => (item.variants || []).map(variant => variant.color).filter(Boolean)))].sort();
   app.innerHTML = `<section class="page-shell">
     ${!firebaseReady ? `<div class="store-notice"><strong>Catalogue not connected.</strong> Add your Firebase web app configuration to <code>firebase-config.ts</code> to browse real products.</div>` : state.catalogError ? `<div class="store-notice"><strong>Could not load the catalogue.</strong> ${escapeHtml(state.catalogError)}</div>` : ""}
-    <div class="page-heading"><div><p class="section-kicker">220 / Collection</p><h1>All pieces</h1><p class="page-description">Choose your size, colour, and the way you want to wear it.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
+    <div class="page-heading"><div><p class="section-kicker">220 / Collection</p><h1>${filter.section === "men" ? "Men" : filter.section === "women" ? "Women" : "All pieces"}</h1><p class="page-description">${filter.section ? "Unisex pieces, organized into this collection." : "Choose your size, colour, and the way you want to wear it."}</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>
     <div class="filter-bar">
       <input id="filter-search" class="field search-field" type="search" list="search-suggestions" value="${escapeHtml(filter.search)}" placeholder="Search name, colour or size" aria-label="Search products"><datalist id="search-suggestions">${[...activeProducts().map(item => item.name), ...state.categories.filter(item => !isRemovedPresetCategory(item)).map(item => item.name), ...colors, ...sizes].filter(Boolean).map(value => `<option value="${escapeHtml(value)}">`).join("")}</datalist>
+      <select class="select" data-filter="section" aria-label="Shop section"><option value="">All sections</option><option value="men" ${filter.section === "men" ? "selected" : ""}>Men</option><option value="women" ${filter.section === "women" ? "selected" : ""}>Women</option></select>
       <select class="select" data-filter="category" aria-label="Category"><option value="">All categories</option>${categoryOptionGroups(state.categories, filter.category)}</select>
       <select class="select" data-filter="size" aria-label="Size"><option value="">All sizes</option>${sizes.map(item => `<option ${filter.size === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
       <select class="select" data-filter="color" aria-label="Colour"><option value="">All colours</option>${colors.map(item => `<option ${filter.color === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>
@@ -425,7 +475,9 @@ function shop() {
       <label class="filter-checkbox"><input type="checkbox" data-filter="newArrival" ${filter.newArrival ? "checked" : ""}> New arrivals</label>
     </div>
     <div class="results-line">Search suggestions: product name, collection, colour or size.</div>
-    ${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : `<div class="empty-state"><h2>No pieces found.</h2><p>Try another search or clear some filters.</p><button class="button button-outline" data-action="clear-filters">Clear filters</button></div>`}
+    ${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : categoryUnavailableInSection
+      ? `<div class="empty-state"><h2>${escapeHtml(categoryName(filter.category) || "This category")} is not available in the ${filter.section === "men" ? "Men" : "Women"} collection yet.</h2><p>Please check back soon. Availability may differ between collections.</p><div class="form-actions"><a class="button" href="#shop?category=${encodeURIComponent(filter.category)}">Choose another collection</a><a class="button button-outline" href="#shop?section=${filter.section}">Browse ${filter.section === "men" ? "Men" : "Women"}</a></div></div>`
+      : `<div class="empty-state"><h2>${filter.section ? `No pieces in the ${filter.section === "men" ? "Men" : "Women"} collection yet.` : "No pieces found."}</h2><p>${filter.section ? "New unisex pieces will appear here as they are assigned to this collection." : "Try another search or clear some filters."}</p><button class="button button-outline" data-action="clear-filters">Clear filters</button></div>`}
     </section>`;
 }
 
@@ -436,6 +488,7 @@ function productPage(id) {
     app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Piece not found.</h2><p>This product may have been removed or hidden.</p><a href="#shop" class="button button-outline">Return to shop</a></div></section>`;
     return;
   }
+  if (!requireProductSection(product)) return;
   const variants = product.variants || [];
   const sizes = [...new Set(variants.map(item => item.size))];
   const colors = [...new Set(variants.map(item => item.color))];
@@ -482,6 +535,7 @@ function preorderPage(id) {
     app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Pre-order unavailable.</h2><p>This product could not be loaded from the live catalogue.</p><a class="button button-outline" href="#shop">Return to shop</a></div></section>`;
     return;
   }
+  if (!requireProductSection(product)) return;
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const variant = product.variants?.find(item => item.id === params.get("variant")) || product.variants?.find(item => item.id === state.selectedVariant) || product.variants?.[0];
   const quantity = Number(params.get("quantity") || state.selectedQuantity || 1);
@@ -550,9 +604,11 @@ function authModal(mode = "signin") {
 function accountPage() {
   const user = state.auth.user;
   state.emailVerification.inCheckout = false;
-  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
+  setAccountModalScrollLock(true);
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal account-modal" role="dialog" aria-modal="true" aria-labelledby="account-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Your account</p><h2 id="account-title">${escapeHtml(user.displayName || "Welcome")}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <nav class="account-tabs" role="tablist" aria-label="Account sections"><button role="tab" aria-selected="${state.accountTab === "profile"}" class="${state.accountTab === "profile" ? "active" : ""}" data-account-tab="profile">Profile</button><button role="tab" aria-selected="${state.accountTab === "orders"}" class="${state.accountTab === "orders" ? "active" : ""}" data-account-tab="orders">Orders</button><button role="tab" aria-selected="${state.accountTab === "notifications"}" class="${state.accountTab === "notifications" ? "active" : ""}" data-account-tab="notifications">Notifications <span class="unread-count">${unreadNotificationCount()}</span></button></nav>
+    <div class="account-content">
     <section class="account-panel" role="tabpanel" data-account-panel="profile" ${state.accountTab !== "profile" ? "hidden" : ""}>
       <p class="modal-footnote">${escapeHtml(user.email || "")}</p>
       ${!hasVerifiedCustomerEmail(user) ? emailVerificationPanel() : `<p class="email-verified-status" role="status">Email verified · Your account is ready to shop.</p>`}
@@ -583,6 +639,7 @@ function accountPage() {
       <div id="account-notifications"></div>
     </section>
     <div class="form-actions"><button class="button button-outline" data-action="signout">Sign out</button>${state.auth.isAdmin ? `<a href="#admin" class="button button-outline" data-action="close-overlay">Admin dashboard</a>` : ""}</div>
+    </div>
     </section></div>`;
   renderCustomerProfile();
   renderSavedProducts();
@@ -738,7 +795,7 @@ function renderCustomerProfile() {
     return;
   }
   const user = state.auth.user;
-  root.innerHTML = `<div class="form-grid"><label class="form-field">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || user.displayName || "")}"></label>${gambianPhoneInput({ name: "phone", label: "Phone (The Gambia)", value: state.customerProfile?.phone || "" })}</div>`;
+  root.innerHTML = `<div class="form-grid"><label class="form-field">Full name<input class="field" name="name" required value="${escapeHtml(state.customerProfile?.fullName || user.displayName || "")}"></label>${gambianPhoneInput({ name: "phone", label: "Phone (The Gambia)", value: state.customerProfile?.phone || "", full: true })}</div>`;
   if (submit) submit.disabled = false;
 }
 
@@ -1107,7 +1164,8 @@ function openOrderRequestReview(request) {
 }
 
 function adminTableProducts(products) {
-  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Total stock</th><th>Status</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${products.map(product => `<tr><td><div class="table-product">${renderImage(imageFor(product), product.name)}<span>${escapeHtml(product.name)}<br><small>${escapeHtml(categoryName(product.categoryId))}</small></span></div></td><td>${money(product.price)}</td><td>${stockTotal(product)}</td><td>${product.active === false ? "Inactive" : stockStatus(product)}</td><td>${product.featured ? "Featured " : ""}${product.newArrival ? "New" : ""}${product.preorderEnabled ? " · Pre-order" : ""}</td><td><div class="table-actions"><button class="table-action" data-edit-product="${escapeHtml(product.id)}">Edit</button><button class="table-action" data-hide-product="${escapeHtml(product.id)}">${product.active === false ? "Restore" : "Deactivate"}</button><button class="table-action" data-delete-product="${escapeHtml(product.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>`;
+  const sectionName = product => product.storeSection === "men" ? "Men" : product.storeSection === "women" ? "Women" : "Unassigned";
+  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Product</th><th>Price</th><th>Total stock</th><th>Status</th><th>Flags</th><th>Actions</th></tr></thead><tbody>${products.map(product => `<tr><td><div class="table-product">${renderImage(imageFor(product), product.name)}<span>${escapeHtml(product.name)}<br><small>${escapeHtml(sectionName(product))} · ${escapeHtml(categoryName(product.categoryId) || "Uncategorised")}</small></span></div></td><td>${money(product.price)}</td><td>${stockTotal(product)}</td><td>${product.active === false ? "Inactive" : stockStatus(product)}</td><td>${product.featured ? "Featured " : ""}${product.newArrival ? "New" : ""}${product.preorderEnabled ? " · Pre-order" : ""}</td><td><div class="table-actions"><button class="table-action" data-edit-product="${escapeHtml(product.id)}">Edit</button><button class="table-action" data-hide-product="${escapeHtml(product.id)}">${product.active === false ? "Restore" : "Deactivate"}</button><button class="table-action" data-delete-product="${escapeHtml(product.id)}">Delete</button></div></td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function analyticsStart(period, now = new Date()) {
@@ -1522,12 +1580,13 @@ function renderAdminTab() {
 function openProductForm(product = null, defaultCategoryId = "") {
   state.imageObjectUrls.forEach(URL.revokeObjectURL);
   state.imageObjectUrls = [];
-  const p = product || { name: "", description: "", price: "", categoryId: defaultCategoryId, images: [], variants: [], details: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
+  const p = product || { name: "", description: "", price: "", categoryId: defaultCategoryId, storeSection: "", images: [], variants: [], details: "", wavePaymentUrl: "", featured: false, newArrival: false, comingSoon: false, active: true, preorderEnabled: false, preorderLimit: 0, expectedArrival: "" };
   const variantsHtml = (p.variants.length ? p.variants : [{ id: crypto.randomUUID(), size: "", color: "", stock: 0 }]).map(variant => `<div class="variant-editor" data-variant-row><input class="field variant-size" placeholder="Size" value="${escapeHtml(variant.size)}" required><input class="field variant-color" placeholder="Colour" value="${escapeHtml(variant.color)}" required><input class="field variant-stock" type="number" min="0" placeholder="Stock" value="${Number(variant.stock) || 0}" required><button class="table-action" type="button" data-action="remove-variant" aria-label="Remove variant">×</button><input type="hidden" class="variant-id" value="${escapeHtml(variant.id || crypto.randomUUID())}"></div>`).join("");
   overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="product-form-title" data-stop>
     <div class="modal-title"><div><p class="section-kicker">Catalogue management</p><h2 id="product-form-title">${product ? "Edit product" : "Add a product"}</h2></div><button class="close-button" data-action="close-overlay">×</button></div>
     <form id="product-form" data-product-id="${escapeHtml(p.id || "")}"><div class="form-grid">
       <label class="form-field">Product name<input class="field" name="name" required value="${escapeHtml(p.name)}"></label><label class="form-field">Price (GMD)<input class="field" name="price" type="number" min="0" step="0.01" required value="${escapeHtml(p.price)}"></label>
+      <label class="form-field">Store section<select class="select" name="storeSection"><option value="" ${!["men", "women"].includes(p.storeSection) ? "selected" : ""}>Unassigned</option><option value="men" ${p.storeSection === "men" ? "selected" : ""}>Men</option><option value="women" ${p.storeSection === "women" ? "selected" : ""}>Women</option></select><small>Products are unisex; this only controls which storefront collection displays them.</small></label>
       <label class="form-field">Category<select class="select" name="categoryId"><option value="">Uncategorised</option>${categoryOptionGroups(state.adminCategories, p.categoryId, true)}</select></label><label class="form-field">SKU (optional)<input class="field" name="sku" value="${escapeHtml(p.sku || "")}"></label>
       <label class="form-field full">Description<textarea class="textarea" name="description">${escapeHtml(p.description || "")}</textarea></label>
       <label class="form-field full">Additional details<textarea class="textarea" name="details">${escapeHtml(p.details || "")}</textarea></label>
@@ -2042,6 +2101,15 @@ document.addEventListener("click", async event => {
       state.checkoutSourceKeys = [];
       state.emailVerification.inCheckout = false;
     }
+  } else if (action === "choose-store-section") {
+    const section = actionElement.dataset.section;
+    if (!["men", "women"].includes(section)) return;
+    const destination = actionElement.dataset.destination || "#shop";
+    const [destinationPath, query = ""] = destination.split("?");
+    const params = new URLSearchParams(query);
+    params.set("section", section);
+    closeOverlay();
+    location.hash = `${destinationPath}?${params.toString()}`;
   } else if (action === "toggle-delivery-locations") {
     const form = actionElement.closest("#checkout-form");
     const locationMenu = form?.querySelector("[data-delivery-location-menu]");
@@ -2426,7 +2494,8 @@ document.addEventListener("click", async event => {
     if (isPreorder ? preorderRemaining(product) < quantity : variant.stock < quantity) { notify("That selection is no longer available.", "error"); return; }
     if (action === "preorder") {
       state.selectedQuantity = quantity;
-      location.hash = `#preorder/${encodeURIComponent(product.id)}?variant=${encodeURIComponent(variant.id)}&quantity=${quantity}`;
+      const section = selectedStoreSection();
+      location.hash = `#preorder/${encodeURIComponent(product.id)}?variant=${encodeURIComponent(variant.id)}&quantity=${quantity}${section ? `&section=${section}` : ""}`;
       return;
     }
     const selectedItem = { productId: product.id, variantId: variant.id, name: product.name, image: imageFor(product), price: Number(product.price), size: variant.size, color: variant.color, quantity, preorder: isPreorder, expectedArrival: product.expectedArrival || "" };
@@ -2476,7 +2545,7 @@ document.addEventListener("click", async event => {
     }
     updateCartItem(row.dataset.cartKey, quantity);
     cartDrawer();
-  } else if (action === "clear-filters") { state.filters = {}; shop(); }
+  } else if (action === "clear-filters") { state.filters = {}; location.hash = "#shop"; }
   else if (action === "open-search") { location.hash = "#shop"; setTimeout(() => document.querySelector("#filter-search")?.focus(), 0); }
   else if (action === "toggle-menu") {
     setMobileMenuOpen(menu.hidden || !menu.classList.contains("is-open"));
@@ -2613,7 +2682,29 @@ document.addEventListener("change", event => {
   }
   const filter = event.target.dataset.filter;
   if (filter) {
-    state.filters[filter] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+    const value = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+    if (filter === "section") {
+      const params = new URLSearchParams(location.hash.split("?")[1] || "");
+      if (value) params.set("section", value);
+      else params.delete("section");
+      const query = params.toString();
+      const nextHash = `#shop${query ? `?${query}` : ""}`;
+      if (location.hash === nextHash) shop();
+      else location.hash = nextHash;
+      return;
+    }
+    if (filter === "category") {
+      const params = new URLSearchParams(location.hash.split("?")[1] || "");
+      if (value) params.set("category", value);
+      else params.delete("category");
+      params.delete("section");
+      const query = params.toString();
+      const nextHash = `#shop${query ? `?${query}` : ""}`;
+      if (location.hash === nextHash) shop();
+      else location.hash = nextHash;
+      return;
+    }
+    state.filters[filter] = value;
     shop();
   }
   if (event.target.matches("[data-cart-variant]")) {
@@ -2707,6 +2798,7 @@ document.addEventListener("submit", async event => {
         description: data.get("description"),
         price: data.get("price"),
         categoryId,
+        storeSection: data.get("storeSection"),
         displayOrder,
         images,
         variants,
