@@ -23,7 +23,7 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet" media="print" onload="this.onload=null;this.media='all'">
     <noscript><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"></noscript>
     <style>
-      #initial-loader { position: fixed; inset: 0; z-index: 20000; display: grid; place-items: center; background: #fff; color: #171717; opacity: 1; visibility: visible; transition: opacity .32s ease, visibility .32s ease; animation: initial-loader-failsafe .5s ease 15s forwards; }
+      #initial-loader { position: fixed; inset: 0; z-index: 20000; display: grid; place-items: center; background: #fff; color: #171717; opacity: 1; visibility: visible; touch-action: pan-y; transition: opacity .32s ease, visibility .32s ease; animation: initial-loader-failsafe .5s ease 15s forwards; }
       #initial-loader .initial-loader-content { display: grid; justify-items: center; gap: 12px; }
       #initial-loader .initial-loader-brand { font: 700 16px/1.2 Manrope, sans-serif; letter-spacing: .2em; }
       #initial-loader .initial-loader-motto { color: #777; font: 500 8px/1.2 "DM Sans", sans-serif; letter-spacing: .29em; }
@@ -47,6 +47,8 @@
       </button>
       <a class="brand" href="#home" aria-label="Two Twenty home"><span class="brand-name">TWO TWENTY</span><span class="brand-motto">DIALED IN.</span></a>
       <nav class="desktop-nav" aria-label="Main navigation">
+        <a href="#shop?section=men">Men</a>
+        <a href="#shop?section=women">Women</a>
         <a href="#shop">Shop all</a>
         <a href="#shop?filter=new">New arrivals</a>
         <a href="#shop">Categories</a>
@@ -54,6 +56,10 @@
         <a id="admin-nav" href="#admin" hidden>Admin</a>
       </nav>
       <div class="header-actions">
+        <button id="wishlist-button" class="icon-button wishlist-header-button" data-action="open-wishlist" aria-label="Wishlist">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg>
+          <span id="wishlist-count" class="wishlist-count" hidden>0</span>
+        </button>
         <button id="search-button" class="icon-button" aria-label="Search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
         </button>
