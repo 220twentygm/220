@@ -262,6 +262,21 @@ body.catalog-pending { touch-action: pan-y; }
 .cart-row img { width: 82px; height: 104px; object-fit: cover; background: var(--wash); }
 .cart-row h3 { font-size: 12px; font-weight: 500; margin: 3px 0 8px; }
 .cart-meta { font-size: 10px; color: #777; line-height: 1.7; }
+.wishlist-drawer .drawer-header { margin-bottom: 4px; }
+.wishlist-drawer .section-kicker { margin-bottom: 5px; }
+.wishlist-drawer .drawer-header h2 { display: flex; align-items: baseline; gap: 8px; }
+.wishlist-item { display: grid; grid-template-columns: 78px minmax(0,1fr); gap: 14px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.wishlist-item > img { width: 78px; height: 100px; object-fit: cover; background: var(--wash); }
+.wishlist-item-info { min-width: 0; align-self: center; }
+.wishlist-item-info h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.wishlist-item-info p { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+.wishlist-item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.wishlist-item-actions .remove-link { margin: 0; }
+.coming-soon-modal { width: min(440px,100%); }
+.coming-soon-name { margin: 18px 0 4px; font-size: 15px; font-weight: 600; }
+.coming-soon-notice-copy { margin: 16px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.coming-soon-modal .form-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; }
+.coming-soon-modal .form-actions .button { width: 100%; }
 .cart-row .quantity-control { margin-top: 9px; transform: scale(.87); transform-origin: left center; }
 .cart-buy-now { margin: 0 0 0 12px; }
 .remove-link { border: 0; background: transparent; padding: 0; color: #777; font-size: 10px; text-decoration: underline; cursor: pointer; margin-top: 8px; }
@@ -829,6 +844,8 @@ button, .button, .table-action, .icon-button, .admin-tab, .social-links a, .soci
 @media (max-width: 640px) {
   .notification-card { gap: 9px; padding-right: 38px; }
   .notification-dismiss { top: 7px; right: 3px; }
+  .coming-soon-modal .form-actions { grid-template-columns: 1fr; }
+  .wishlist-drawer { padding: 20px 17px; }
   .page-back-button.is-floating { left: max(13px, env(safe-area-inset-left)); bottom: max(15px, env(safe-area-inset-bottom)); width: 50px; height: 50px; min-height: 50px; }
   .catalogue-image-grid { grid-template-columns: 1fr; }
   .catalogue-image-settings { padding: 14px; }

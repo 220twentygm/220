@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName, visibleHomepageCategories } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, getProductPublicationEvent, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName, visibleHomepageCategories } from "./admin-tools.js";
 
 test("category names normalize consistently for duplicate checks", () => {
   assert.equal(normalizeCategoryName("Women's"), "womens");
@@ -51,13 +51,30 @@ test("product ordering avoids writes when each category already starts at one", 
   ]), { updates: [], categories: 2 });
 });
 
-test("storefront visibility requires an active product, available category, and no coming-soon or legacy Wave flags", () => {
+test("storefront visibility includes coming-soon products but requires an active product and category", () => {
   const product = { active: true, comingSoon: false, wavePaymentUrl: null };
   assert.equal(isProductStorefrontVisible(product, true), true);
   assert.equal(isProductStorefrontVisible(product, false), false);
   assert.equal(isProductStorefrontVisible({ ...product, active: false }, true), false);
-  assert.equal(isProductStorefrontVisible({ ...product, comingSoon: true }, true), false);
+  assert.equal(isProductStorefrontVisible({ ...product, comingSoon: true }, true), true);
   assert.equal(isProductStorefrontVisible({ ...product, wavePaymentUrl: "https://pay.example.test" }, true), false);
+});
+
+test("product availability notifications fire only when sellable products become available or restock", () => {
+  const available = { active: true, storefrontVisible: true, comingSoon: false, variants: [{ id: "s-black", stock: 3 }] };
+  const comingSoon = { active: true, storefrontVisible: true, comingSoon: true, variants: [{ id: "s-black", stock: 3 }] };
+
+  assert.equal(getProductPublicationEvent(null, available, false), "product-published");
+  assert.equal(getProductPublicationEvent(comingSoon, available, false), "product-published");
+  assert.equal(getProductPublicationEvent(comingSoon, available, true), "product-restocked");
+  assert.equal(getProductPublicationEvent(null, comingSoon, false), null);
+  assert.equal(getProductPublicationEvent(available, { ...available, preorderEnabled: true, variants: [{ id: "s-black", stock: 0 }] }, true), null);
+  assert.equal(getProductPublicationEvent(null, { ...comingSoon, storefrontVisible: false }, false), null);
+  assert.equal(getProductPublicationEvent(
+    { ...available, variants: [{ id: "s-black", stock: 0 }] },
+    available,
+    true
+  ), "product-restocked");
 });
 
 test("homepage image references allow safe HTTPS URLs and public asset paths only", () => {

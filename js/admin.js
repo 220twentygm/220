@@ -1,6 +1,6 @@
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
 import { auth, db, firebaseReady } from "./firebase.ts";
-import { buildProductCategoryOrderUpdates, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
+import { buildProductCategoryOrderUpdates, getProductPublicationEvent, homepageImageReference, isProductStorefrontVisible, normalizeCategoryName } from "./admin-tools.js";
 import { isValidGambianPhone } from "./gambian-phone.js";
 
 function requireAdmin(isAdmin) {
@@ -153,10 +153,12 @@ export async function saveProduct(product, isAdmin) {
       batch.delete(paymentLinkRef);
     }
   }
-  const firstPublication = clean.active
-    && (!previousProduct.exists() || previousData.active !== true)
-    && !existingAnnouncement.exists();
-  if (firstPublication) {
+  const publicationEvent = getProductPublicationEvent(
+    previousProduct.exists() ? previousData : null,
+    clean,
+    existingAnnouncement.exists()
+  );
+  if (publicationEvent === "product-published") {
     batch.set(doc(db, "announcements", `product-${productRef.id}`), {
       title: `NEW ARRIVAL! ${clean.name}`,
       message: `A new product has just landed at Two Twenty. Discover ${clean.name} today!`,
@@ -173,16 +175,9 @@ export async function saveProduct(product, isAdmin) {
     });
     batch.set(doc(db, "pushEvents", `product-published-${productRef.id}`),
       pushEventData("product-published", { productId: productRef.id }));
-  } else if (clean.active && previousProduct.exists()) {
-    const previousStock = new Map((Array.isArray(previousData.variants) ? previousData.variants : [])
-      .map(variant => [String(variant.id || ""), Number(variant.stock) || 0]));
-    const hasRestockedVariant = clean.variants.some(variant =>
-      variant.stock > 0 && (previousStock.get(variant.id) || 0) <= 0);
-    const reactivatedWithStock = previousData.active !== true && clean.variants.some(variant => variant.stock > 0);
-    if (hasRestockedVariant || reactivatedWithStock) {
-      batch.set(doc(db, "pushEvents", `product-restocked-${productRef.id}-${crypto.randomUUID()}`),
-        pushEventData("product-restocked", { productId: productRef.id }));
-    }
+  } else if (publicationEvent === "product-restocked") {
+    batch.set(doc(db, "pushEvents", `product-restocked-${productRef.id}-${crypto.randomUUID()}`),
+      pushEventData("product-restocked", { productId: productRef.id }));
   }
   await batch.commit();
   return productRef.id;
@@ -196,18 +191,25 @@ export async function deleteProduct(productId, isAdmin) {
   await batch.commit();
 }
 
-async function updateCategoryProductsAvailability(categoryId, availability) {
+async function updateCategoryProductsAvailability(categoryId, availability, notifyAvailableProducts = false) {
   const productsSnapshot = await getDocsFromServer(query(
     collection(db, "products"),
     where("categoryId", "==", categoryId)
   ));
-  for (let offset = 0; offset < productsSnapshot.docs.length; offset += 450) {
+  const batchSize = notifyAvailableProducts ? 225 : 450;
+  for (let offset = 0; offset < productsSnapshot.docs.length; offset += batchSize) {
     const batch = writeBatch(db);
-    for (const product of productsSnapshot.docs.slice(offset, offset + 450)) {
+    for (const product of productsSnapshot.docs.slice(offset, offset + batchSize)) {
       const data = product.data();
+      const storefrontVisible = isProductStorefrontVisible(data, availability === "ACTIVE");
       batch.update(product.ref, {
-        storefrontVisible: isProductStorefrontVisible(data, availability === "ACTIVE")
+        storefrontVisible
       });
+      if (notifyAvailableProducts && data.comingSoon !== true && data.storefrontVisible !== true && storefrontVisible
+        && (data.variants || []).some(variant => Number(variant.stock) > 0)) {
+        batch.set(doc(db, "pushEvents", `product-restocked-${product.id}-${crypto.randomUUID()}`),
+          pushEventData("product-restocked", { productId: product.id }));
+      }
     }
     await batch.commit();
   }
@@ -242,9 +244,13 @@ export async function saveCategory(category, isAdmin) {
     updatedAt: serverTimestamp()
   };
   const productAvailability = categoryData.active && availability !== "COMING SOON" ? "ACTIVE" : "UNAVAILABLE";
+  const wasCategoryAvailable = snapshot.exists()
+    && snapshot.data().active === true
+    && snapshot.data().availability !== "COMING SOON";
+  const notifyNewlyAvailableProducts = productAvailability === "ACTIVE" && !wasCategoryAvailable;
   if (productAvailability === "ACTIVE") {
     await setDoc(doc(db, "categories", id), categoryData, { merge: true });
-    await updateCategoryProductsAvailability(id, productAvailability);
+    await updateCategoryProductsAvailability(id, productAvailability, notifyNewlyAvailableProducts);
   } else {
     await updateCategoryProductsAvailability(id, productAvailability);
     await setDoc(doc(db, "categories", id), categoryData, { merge: true });

@@ -41,9 +41,24 @@ export function buildProductCategoryOrderUpdates(products) {
 
 export function isProductStorefrontVisible(product, categoryIsAvailable) {
   return product.active === true
-    && product.comingSoon !== true
     && categoryIsAvailable
     && product.wavePaymentUrl == null;
+}
+
+export function getProductPublicationEvent(previous, current, hasAnnouncement) {
+  if (current?.storefrontVisible !== true || current.comingSoon === true) return null;
+  const hasStock = (current.variants || []).some(variant => Number(variant.stock) > 0);
+  const canPreorder = current.preorderEnabled === true && Number(current.preorderLimit) > 0;
+  if (!hasStock && !canPreorder) return null;
+  const newlyAvailable = previous?.storefrontVisible !== true || previous.comingSoon === true;
+  if (newlyAvailable) return hasAnnouncement ? (hasStock ? "product-restocked" : null) : "product-published";
+
+  const previousStock = new Map((previous.variants || [])
+    .map(variant => [String(variant.id || ""), Number(variant.stock) || 0]));
+  const hasRestockedVariant = (current.variants || []).some(variant =>
+    Number(variant.stock) > 0 && (previousStock.get(String(variant.id || "")) || 0) <= 0);
+  const reactivatedWithStock = previous.active !== true && hasStock;
+  return hasRestockedVariant || reactivatedWithStock ? "product-restocked" : null;
 }
 
 export function homepageImageReference(value) {

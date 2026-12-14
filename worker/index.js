@@ -364,7 +364,8 @@ async function readEventSource(env, token, event) {
   }
   if (event.type === "product-published" || event.type === "product-restocked") {
     const result = await readDocument(env, token, `products/${event.productId}`);
-    if (!result || result.data.active !== true) return null;
+    if (!result || result.data.active !== true || result.data.storefrontVisible !== true
+      || result.data.comingSoon === true) return null;
     if (event.type === "product-restocked"
       && !(Array.isArray(result.data.variants) && result.data.variants.some(variant => Number(variant.stock) > 0))) return null;
     return { uid: "", data: result.data };

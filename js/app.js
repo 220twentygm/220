@@ -6,7 +6,6 @@ import { notify } from "./notifications.js";
 import { gambianPhoneFromForm, gambianPhoneInput } from "./gambian-phone.js";
 import { saveProduct, deleteProduct, saveCategory, removeCategory, saveSettings, saveHomepageCustomization, saveWebsiteMode, organizeProductsByCategory, syncProductCategoryAvailability, saveDeliverySettings, getCheckoutPaymentLinks, archiveOrder, watchAdminCollection, watchCustomerOrders, watchCustomerOrderRequests, watchOrderRequests, watchCustomerPreorders, watchDeliveryAgent, watchCustomerNotifications, watchCustomerDeliveries, watchDriverDeliveries, saveDeliveryAgent, assignDeliveryDriver, respondToDelivery, updateDriverDeliveryStatus, markNotificationRead, dismissNotification, markAllNotificationsRead, publishAnnouncement, updateOrderStatus, confirmManualPayment, rejectManualPayment, updatePreorderStatus, saveOrderAmendment, submitOrder, updateOrderRequestStatus, acceptOrderRequest, exportWavePaymentLinkBackup, migrateLegacyWavePaymentLinks } from "./admin.js";
 import { homepageImageReference, isRemovedPresetCategory, visibleHomepageCategories } from "./admin-tools.js";
-import { getWishlist, toggleWishlist, WISHLIST_STORAGE_KEY } from "./wishlist.js";
 import { beginLoading, withLoading } from "./loading.js";
 import { errorMessageForUser } from "./error-messages.js";
 
@@ -44,7 +43,7 @@ function setCatalogInteractionLock(locked) {
   app?.setAttribute("aria-busy", String(locked));
 }
 const state = { products: [], adminProducts: [], productPaymentLinks: [], deliveryPaymentLinks: [], categories: [], adminCategories: [], settings: {}, settingsLoadedFromServer: false, auth: { user: null, isAdmin: false, isDeliveryAgent: false, configured: false }, route: "home", filters: {}, adminTab: "overview", adminCategorySelection: "", adminOrderView: "active", accountTab: "profile", orders: [], orderRequests: [], customerOrderRequests: [], preorders: [], adminDeliveries: [], deliveryAgents: [], driverDeliveries: [], customerDeliveryInfo: [], customerNotifications: [], announcements: [], announcementReads: [], notificationsReady: false, notificationError: "", imageObjectUrls: [], customerProfile: null, customerProfileReady: false, customerProfileError: "", customerOrdersReady: false, customerOrderRequestsReady: false, customerPreordersReady: false, customerOrdersError: "", customerOrderRequestsError: "", customerPreordersError: "", savedProductIds: [], savedProductsReady: false, savedProductsError: "", adminLoads: { products: false, productPaymentLinks: false, deliveryPaymentLinks: false, categories: false, orders: false, orderRequests: false, preorders: false, settings: false, deliveries: false, deliveryAgents: false, announcements: false }, adminErrors: {}, isSubmittingOrder: false, checkoutItems: null, checkoutSourceKeys: [], checkoutPayment: { key: "", status: "idle", links: null, error: "" }, requestSubmissionIds: {}, emailVerification: { inCheckout: false }, catalogLoads: { products: false, categories: false, settings: false }, catalogReady: false, catalogOffline: false };
-Object.assign(state, { adminCustomers: [], analyticsPeriod: "all", trendingDraft: null, trendingSearch: "", pendingAuthIntent: null, catalogReconnectPending: false, wishlistProductIds: getWishlist() });
+Object.assign(state, { adminCustomers: [], analyticsPeriod: "all", trendingDraft: null, trendingSearch: "", pendingAuthIntent: null, catalogReconnectPending: false });
 state.adminLoads.customers = false;
 setCatalogInteractionLock(firebaseReady);
 const fallbackImage = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20600%20800%22%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20fill%3D%22%23f1f0ed%22/%3E%3Ctext%20x%3D%2250%25%22%20y%3D%2250%25%22%20dominant-baseline%3D%22middle%22%20text-anchor%3D%22middle%22%20fill%3D%22%23918f89%22%20font-family%3D%22Arial%22%20font-size%3D%2224%22%20letter-spacing%3D%225%22%3ETWO%20TWENTY%3C/text%3E%3C/svg%3E";
@@ -311,21 +310,20 @@ function renderImage(src, alt, classes = "") {
 }
 
 function wishlistControl(product) {
-  const saved = state.wishlistProductIds.includes(product.id);
+  const saved = state.savedProductIds.includes(product.id);
   return `<button class="wishlist-button${saved ? " is-wishlisted" : ""}" type="button" data-action="toggle-wishlist" data-product-id="${escapeHtml(product.id)}" aria-label="${saved ? "Remove" : "Add"} ${escapeHtml(product.name)} ${saved ? "from" : "to"} wishlist" aria-pressed="${saved}">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg><span class="wishlist-plus" aria-hidden="true">+</span>
   </button>`;
 }
 
 function syncWishlistControls() {
-  state.wishlistProductIds = getWishlist();
   const count = document.querySelector("#wishlist-count");
   if (count) {
-    count.textContent = String(state.wishlistProductIds.length);
-    count.hidden = state.wishlistProductIds.length === 0;
+    count.textContent = String(state.savedProductIds.length);
+    count.hidden = !state.auth.user || state.savedProductIds.length === 0;
   }
   document.querySelectorAll(".wishlist-button[data-product-id]").forEach(button => {
-    const saved = state.wishlistProductIds.includes(button.dataset.productId);
+    const saved = state.savedProductIds.includes(button.dataset.productId);
     const product = findProduct(button.dataset.productId);
     button.classList.toggle("is-wishlisted", saved);
     button.setAttribute("aria-pressed", String(saved));
@@ -384,7 +382,7 @@ function storefrontCategoryTile(category) {
   const productImage = state.products.find(product => product.categoryId === category.id)?.images?.find(Boolean);
   const image = category.image || productImage || "";
   const comingSoon = category.availability === "COMING SOON";
-  return `<a class="category-tile storefront-category-tile ${comingSoon ? "is-coming-soon" : ""}" href="#shop?category=${encodeURIComponent(category.id)}" aria-label="${escapeHtml(category.name)}${comingSoon ? ", coming soon" : ""}">
+  return `<a class="category-tile storefront-category-tile ${comingSoon ? "is-coming-soon" : ""}" href="#shop?category=${encodeURIComponent(category.id)}" ${comingSoon ? `data-action="coming-soon" data-coming-soon-kind="category" data-coming-soon-name="${escapeHtml(category.name)}"` : ""} aria-label="${escapeHtml(category.name)}${comingSoon ? ", coming soon" : ""}">
     ${image ? renderImage(imageUrl(image), category.name) : ""}
     <span class="category-tile-label"><strong>${escapeHtml(category.name)}</strong>${comingSoon ? `<small>Coming soon</small>` : ""}</span>
     <span class="category-tile-arrow" aria-hidden="true">↗</span>
@@ -501,7 +499,7 @@ function shop() {
   }
   const unavailableCategory = state.categories.find(item => item.id === filter.category && item.availability === "COMING SOON");
   if (unavailableCategory) {
-    app.innerHTML = `<section class="page-shell"><div class="page-heading"><div><p class="section-kicker">Two Twenty / Categories</p><h1>${escapeHtml(unavailableCategory.name)} <span class="category-coming-soon">Coming soon</span></h1><p class="page-description">This category is being prepared. Its products will be available here soon.</p></div></div><div class="empty-state"><p>This category is visible, but browsing is not available yet.</p><a class="button button-outline" href="#shop">Browse available pieces</a></div></section>`;
+    showComingSoonOnHome("category", unavailableCategory.name);
     return;
   }
   if (filter.category && !filter.section && !state.auth.isAdmin) {
@@ -555,16 +553,65 @@ function shop() {
     </section>`;
 }
 
-function wishlistPage() {
-  const saved = new Set(state.wishlistProductIds);
-  const products = activeProducts().filter(product => saved.has(product.id));
-  app.innerHTML = `<section class="page-shell wishlist-page"><div class="page-heading"><div><p class="section-kicker">220 / Your pieces</p><h1>Wishlist</h1><p class="page-description">Saved on this browser. You don't need an account to keep your wishlist.</p></div><span class="results-line">${products.length} ${products.length === 1 ? "piece" : "pieces"}</span></div>${products.length ? `<div class="product-grid">${products.map(card).join("")}</div>` : `<div class="empty-state"><h2>Your wishlist is empty.</h2><p>Save pieces you love with the heart button and find them here later.</p><a class="button button-outline" href="#shop">Explore the collection</a></div>`}</section>`;
+function openComingSoonNotice(kind, name) {
+  const itemType = kind === "category" ? "category" : "product";
+  const title = kind === "category" ? "This collection is on its way." : "This piece is on its way.";
+  overlay.innerHTML = `<div class="modal-backdrop" data-action="close-overlay"><section class="modal coming-soon-modal" role="dialog" aria-modal="true" aria-labelledby="coming-soon-title" data-stop>
+    <div class="modal-title"><div><p class="section-kicker">Two Twenty / Coming soon</p><h2 id="coming-soon-title">${title}</h2></div><button class="close-button" data-action="close-overlay" aria-label="Close">×</button></div>
+    <p class="coming-soon-name">${escapeHtml(name)}</p><p class="page-description">This ${itemType} is not available just yet. Please check back soon.</p>
+    <p class="coming-soon-notice-copy">Enable Two Twenty device notifications to hear about new releases and restocks.</p>
+    <div class="form-actions"><button class="button" type="button" data-action="enable-release-notifications">${state.auth.user ? "Set up notifications" : "Sign in to get updates"}</button><button class="button button-outline" type="button" data-action="close-overlay">Continue browsing</button></div>
+  </section></div>`;
+}
+
+function showComingSoonOnHome(kind, name) {
+  home();
+  state.route = "home";
+  window.history.replaceState(null, "", `${location.pathname}${location.search}#home`);
+  openComingSoonNotice(kind, name);
+}
+
+function navigateToProduct(productId) {
+  const product = findProduct(productId);
+  const category = state.categories.find(item => item.id === product?.categoryId);
+  if (product?.comingSoon || category?.availability === "COMING SOON") {
+    openComingSoonNotice(product?.comingSoon ? "product" : "category", product?.comingSoon ? product.name : category.name);
+    return;
+  }
+  location.hash = productUrl(productId);
+}
+
+function wishlistDrawer() {
+  if (!state.auth.user) {
+    requireSignInToContinue({ type: "wishlist" }, "Sign in to view and manage your wishlist.");
+    return;
+  }
+  const products = state.savedProductIds.map(productById).filter(product => product?.active === true);
+  const contents = !state.savedProductsReady
+    ? `<div class="empty-state" role="status" aria-busy="true"><span class="loader" aria-hidden="true"></span><p>Loading your saved pieces…</p></div>`
+    : state.savedProductsError
+      ? `<div class="empty-state" role="alert"><p>${escapeHtml(state.savedProductsError)}</p></div>`
+      : products.length
+        ? products.map(product => `<article class="wishlist-item">${renderImage(imageFor(product), product.name)}<div class="wishlist-item-info"><h3>${escapeHtml(product.name)}</h3><p>${money(product.price)}</p><div class="wishlist-item-actions"><button class="button button-outline button-small" type="button" data-action="open-saved-product" data-product-id="${escapeHtml(product.id)}">View piece</button><button class="remove-link" type="button" data-action="toggle-wishlist" data-product-id="${escapeHtml(product.id)}" aria-label="Remove ${escapeHtml(product.name)} from wishlist">Remove</button></div></div></article>`).join("")
+        : `<div class="empty-state"><h3>Your wishlist is empty.</h3><p>Save pieces with the heart button and find them here whenever you return.</p><button class="button button-outline" type="button" data-action="continue-shopping">Explore the collection</button></div>`;
+  overlay.innerHTML = `<div class="drawer-backdrop" data-action="close-overlay"><aside class="drawer wishlist-drawer" role="dialog" aria-modal="true" aria-label="Wishlist" data-stop data-wishlist-drawer>
+    <div class="drawer-header"><div><p class="section-kicker">Two Twenty / Saved pieces</p><h2>Your wishlist <span class="cart-count-inline">(${products.length})</span></h2></div><button class="close-button" type="button" data-action="close-overlay" aria-label="Close">×</button></div>
+    ${contents}
+  </aside></div>`;
 }
 
 function productPage(id) {
   const product = findProduct(id);
   const categoryUnavailable = state.categories.find(item => item.id === product?.categoryId)?.availability === "COMING SOON";
-  if (!product || (!state.auth.isAdmin && product.active !== true) || product.active === false || (!state.auth.isAdmin && categoryUnavailable)) {
+  if (!state.auth.isAdmin && categoryUnavailable) {
+    showComingSoonOnHome("category", categoryName(product.categoryId));
+    return;
+  }
+  if (!state.auth.isAdmin && product?.comingSoon) {
+    showComingSoonOnHome("product", product.name);
+    return;
+  }
+  if (!product || (!state.auth.isAdmin && product.active !== true) || product.active === false) {
     app.innerHTML = `<section class="page-shell"><div class="empty-state"><h2>Piece not found.</h2><p>This product may have been removed or hidden.</p><a href="#shop" class="button button-outline">Return to shop</a></div></section>`;
     return;
   }
@@ -648,12 +695,56 @@ function requireSignInToContinue(intent, message) {
   authModal("signin");
 }
 
-function resumePendingAuthIntent() {
+async function updateSavedWishlist(productId, button = null) {
+  if (!state.auth.user) throw new Error("Sign in to manage your wishlist.");
+  if (!productId) throw new Error("Choose a product before updating your wishlist.");
+  const saved = state.savedProductIds.includes(productId);
+  const update = async () => {
+    await setSavedProduct(state.auth.user.uid, productId, !saved);
+    state.savedProductIds = saved
+      ? state.savedProductIds.filter(id => id !== productId)
+      : [...state.savedProductIds, productId];
+    state.savedProductsReady = true;
+    syncWishlistControls();
+    renderSavedProducts();
+    if (overlay.querySelector("[data-wishlist-drawer]")) wishlistDrawer();
+    notify(saved ? "Piece removed from your wishlist." : "Piece added to your wishlist.", "success");
+  };
+  if (button) await withLoading(button, saved ? "Removing…" : "Saving…", update);
+  else await update();
+}
+
+function openWishlist() {
+  if (!state.auth.user) {
+    requireSignInToContinue({ type: "wishlist" }, "Sign in to view and manage your wishlist.");
+    return;
+  }
+  wishlistDrawer();
+}
+
+async function resumePendingAuthIntent() {
   const intent = state.pendingAuthIntent;
   if (!intent) return false;
+  if (intent.type === "toggle-wishlist") {
+    if (!state.savedProductsReady || state.currentAuthUid !== state.auth.user?.uid) return true;
+    if (state.savedProductsError) {
+      state.pendingAuthIntent = null;
+      closeOverlay();
+      showError(new Error(state.savedProductsError));
+      return true;
+    }
+  }
   state.pendingAuthIntent = null;
   if (intent.type === "cart") cartDrawer();
   else if (intent.type === "checkout") checkoutModal(intent.items, intent.sourceKeys);
+  else if (intent.type === "wishlist") wishlistDrawer();
+  else if (intent.type === "toggle-wishlist") {
+    await updateSavedWishlist(intent.productId);
+    wishlistDrawer();
+  } else if (intent.type === "notification-preferences") {
+    state.accountTab = "notifications";
+    accountPage();
+  }
   else if (intent.type === "preorder") {
     addToCart(intent.item);
     cartDrawer();
@@ -881,7 +972,7 @@ function renderSavedProducts() {
   const products = state.savedProductIds.map(productById).filter(product => product?.active === true);
   root.innerHTML = products.length
     ? `<div class="saved-products-list">${products.map(product => `<article class="saved-product-row">${renderImage(imageFor(product), product.name)}<div><strong>${escapeHtml(product.name)}</strong><p>${money(product.price)}</p><button class="remove-link" data-action="open-saved-product" data-product-id="${escapeHtml(product.id)}">View piece</button></div><button class="remove-link" data-action="save-product" data-product-id="${escapeHtml(product.id)}">Remove</button></article>`).join("")}</div>`
-    : `<p class="modal-footnote">You have no saved pieces yet. Save a piece from its product page to find it here.</p>`;
+    : `<p class="modal-footnote">You have no saved pieces yet. Tap a product's heart to add it to your wishlist.</p>`;
 }
 
 function renderCustomerProfile() {
@@ -939,14 +1030,22 @@ function startSavedProductsWatch(uid) {
     state.savedProductIds = ids;
     state.savedProductsReady = true;
     state.savedProductsError = "";
+    syncWishlistControls();
     renderSavedProducts();
-    if (/^(product|preorder)\//.test(state.route.split("?")[0])) renderState();
+    if (overlay.querySelector("[data-wishlist-drawer]")) wishlistDrawer();
+    if (state.pendingAuthIntent?.type === "toggle-wishlist") {
+      void resumePendingAuthIntent().catch(showError);
+    }
   }, error => {
     state.stopSavedProducts = null;
     state.savedProductsReady = true;
     state.savedProductsError = errorMessageForUser(error);
     console.error("Could not load saved products.", error);
     renderSavedProducts();
+    if (overlay.querySelector("[data-wishlist-drawer]")) wishlistDrawer();
+    if (state.pendingAuthIntent?.type === "toggle-wishlist") {
+      void resumePendingAuthIntent().catch(showError);
+    }
   });
 }
 
@@ -1820,7 +1919,7 @@ function updateMenu() {
   if (adminLink) adminLink.hidden = !state.auth.isAdmin;
   const footerAdminLink = document.querySelector("#admin-footer-nav");
   if (footerAdminLink) footerAdminLink.hidden = !state.auth.isAdmin;
-  menu.innerHTML = `<a href="#shop?section=men">Men</a><a href="#shop?section=women">Women</a><a href="#wishlist">Wishlist</a><a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop">Categories</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}${unreadNotificationCount() ? ` (${unreadNotificationCount()} unread)` : ""}</a><button data-action="signout">Sign out</button>` : websiteMode() === "BETA" ? `<button data-action="open-signin">Administrator sign in</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isDeliveryAgent ? `<a href="#driver">Driver dashboard</a>` : ""}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
+  menu.innerHTML = `<a href="#shop?section=men">Men</a><a href="#shop?section=women">Women</a><button type="button" data-action="open-wishlist">Wishlist</button><a href="#shop">Shop all</a><a href="#shop?filter=new">New arrivals</a><a href="#shop">Categories</a><a href="#preorders">Pre-orders</a><a href="#policies">Store policies</a>${user ? `<a href="#account" data-action="account">My account · ${escapeHtml(user.displayName || user.email)}${unreadNotificationCount() ? ` (${unreadNotificationCount()} unread)` : ""}</a><button data-action="signout">Sign out</button>` : websiteMode() === "BETA" ? `<button data-action="open-signin">Administrator sign in</button>` : `<button data-action="open-signin">Sign in</button><button data-action="open-register">Create account</button>`}${state.auth.isDeliveryAgent ? `<a href="#driver">Driver dashboard</a>` : ""}${state.auth.isAdmin ? `<a href="#admin">Admin dashboard</a>` : ""}`;
 }
 
 function route() {
@@ -1843,7 +1942,7 @@ function route() {
   }
   if (routeName === "home") home();
   else if (routeName === "shop") shop();
-  else if (routeName === "wishlist") wishlistPage();
+  else if (routeName === "wishlist") openWishlist();
   else if (routeName === "preorders") preordersPage();
   else if (routeName === "product") productPage(decodeURIComponent(routeId || ""));
   else if (routeName === "preorder") preorderPage(decodeURIComponent(routeId || "").split("?")[0]);
@@ -1870,7 +1969,7 @@ function renderState() {
   const routeName = state.route.split("?")[0];
   if (routeName === "home") home();
   else if (routeName === "shop") shop();
-  else if (routeName === "wishlist") wishlistPage();
+  else if (routeName === "wishlist") openWishlist();
   else if (routeName === "preorders") preordersPage();
   else if (routeName.startsWith("product/")) productPage(decodeURIComponent(routeName.split("/")[1]));
   else if (routeName.startsWith("preorder/")) preorderPage(decodeURIComponent(routeName.split("/")[1]));
@@ -2123,17 +2222,33 @@ document.addEventListener("click", async event => {
   const actionElement = stopContainer && clickedAction && !stopContainer.contains(clickedAction) ? null : clickedAction;
   const action = actionElement?.dataset.action;
   const productCard = event.target.closest("[data-product]");
-  if (productCard && !action) { location.hash = productUrl(productCard.dataset.product); return; }
-  if (action === "open-wishlist") { location.hash = "#wishlist"; return; }
+  if (action === "coming-soon") {
+    event.preventDefault();
+    openComingSoonNotice(actionElement.dataset.comingSoonKind, actionElement.dataset.comingSoonName);
+    return;
+  }
+  if (productCard && !action) { navigateToProduct(productCard.dataset.product); return; }
+  if (action === "open-wishlist") { openWishlist(); return; }
   if (action === "toggle-wishlist") {
+    const productId = actionElement.dataset.productId;
+    if (!state.auth.user) {
+      requireSignInToContinue({ type: "toggle-wishlist", productId }, "Sign in to save pieces to your wishlist and access them across devices.");
+      return;
+    }
     try {
-      const saved = toggleWishlist(actionElement.dataset.productId);
-      syncWishlistControls();
-      if (state.route.split("?")[0] === "wishlist") wishlistPage();
-      notify(saved ? "Piece added to your wishlist." : "Piece removed from your wishlist.", "success");
+      await updateSavedWishlist(productId, actionElement);
     } catch (error) {
       showError(error);
     }
+    return;
+  }
+  if (action === "enable-release-notifications") {
+    if (!state.auth.user) {
+      requireSignInToContinue({ type: "notification-preferences" }, "Sign in to enable device notifications for new releases and restocks.");
+      return;
+    }
+    state.accountTab = "notifications";
+    accountPage();
     return;
   }
   if (action === "go-back") {
@@ -2352,7 +2467,7 @@ document.addEventListener("click", async event => {
         } else {
           const user = await loginWithGoogle();
           state.auth = { ...state.auth, user, isAdmin: false, configured: true };
-          if (!resumePendingAuthIntent()) {
+          if (!(await resumePendingAuthIntent())) {
             if (state.checkoutItems?.length) checkoutModal();
             else closeOverlay();
           }
@@ -2605,15 +2720,13 @@ document.addEventListener("click", async event => {
       notify("Customer accounts and saved products are unavailable during Beta.", "info");
       return;
     }
-    if (!state.auth.user) { notify("Sign in to save pieces to your account.", "error"); authModal("signin"); return; }
     if (!productId) return;
-    const isSaved = state.savedProductIds.includes(productId);
-    await withLoading(actionElement, isSaved ? "Removing…" : "Saving…", async () => {
-      try {
-        await setSavedProduct(state.auth.user.uid, productId, !isSaved);
-        notify(isSaved ? "Piece removed from saved items." : "Piece saved to your account.", "success");
-      } catch (error) { showError(error); }
-    });
+    if (!state.auth.user) {
+      requireSignInToContinue({ type: "toggle-wishlist", productId }, "Sign in to save pieces to your account.");
+      return;
+    }
+    try { await updateSavedWishlist(productId, actionElement); }
+    catch (error) { showError(error); }
   } else if (action === "open-saved-product") {
     const productId = actionElement.dataset.productId;
     closeOverlay();
@@ -2721,7 +2834,7 @@ document.addEventListener("keydown", event => {
   const interactive = event.target.closest("button, a, input, select, textarea, [contenteditable='true']");
   if (cardElement && !interactive && (event.key === "Enter" || event.key === " ")) {
     event.preventDefault();
-    location.hash = productUrl(cardElement.dataset.product);
+    navigateToProduct(cardElement.dataset.product);
   }
 });
 
@@ -2925,7 +3038,7 @@ document.addEventListener("submit", async event => {
         if (websiteMode() !== "FULL RELEASE") throw new Error("Customer registration is unavailable in this website mode.");
         const user = await registerCustomer({ name: data.get("name"), phone: gambianPhoneFromForm(data, "phone", { optional: true }), email: data.get("email"), password: data.get("password") });
         state.auth = { ...state.auth, user, isAdmin: false, configured: true };
-        if (!resumePendingAuthIntent()) {
+        if (!(await resumePendingAuthIntent())) {
           if (state.checkoutItems?.length) checkoutModal();
           else accountPage();
         }
@@ -2948,7 +3061,7 @@ document.addEventListener("submit", async event => {
           notify("Administrator access verified.", "success");
         } else {
           state.auth = { ...state.auth, user, isAdmin: false, configured: true };
-          if (!resumePendingAuthIntent()) {
+          if (!(await resumePendingAuthIntent())) {
             if (state.checkoutItems?.length) checkoutModal();
             else closeOverlay();
           }
@@ -3196,12 +3309,6 @@ window.addEventListener("online", () => {
 });
 subscribeCart(() => { document.querySelector("#cart-count").textContent = getCount(); });
 syncWishlistControls();
-window.addEventListener("storage", event => {
-  if (event.key === WISHLIST_STORAGE_KEY || event.key === null) {
-    syncWishlistControls();
-    if (state.route.split("?")[0] === "wishlist") wishlistPage();
-  }
-});
 watchAuth(authState => {
   const nextUid = authState.user?.uid || null;
   if (state.currentAuthUid !== nextUid) {
@@ -3239,6 +3346,7 @@ watchAuth(authState => {
     return;
   }
   state.auth = authState;
+  syncWishlistControls();
   if (nextUid && firebaseReady && !state.stopCustomerProfile) startCustomerProfileWatch(nextUid);
   if (nextUid && firebaseReady && !state.stopSavedProducts) startSavedProductsWatch(nextUid);
   if (nextUid && firebaseReady && !state.stopNotifications) {
